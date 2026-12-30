@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Smart Family Finance</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_transactions">Ledger</string>
+    <string name="tab_budget">Budget</string>
+    <string name="tab_savings">Savings</string>
+    <string name="tab_markets">Markets</string>
+    <string name="tab_more">More</string>
+    <string name="cd_toggle_privacy">Toggle amount visibility</string>
+    <string name="cd_add_transaction">Add transaction</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_refresh_rates">Refresh live market rates</string>
+    <string name="cd_month_prev">Previous month</string>
+    <string name="cd_month_next">Next month</string>
+    <string name="notif_channel_reminder">Daily Expense Reminder</string>
+    <string name="notif_reminder_title">Smart Family Finance</string>
+    <string name="notif_reminder_body">Take 1 minute to log today\'s family expenses and keep your Safe-to-Spend meter accurate.</string>
+</resources>

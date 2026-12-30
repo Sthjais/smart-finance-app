@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="shared_exports" path="exports/" />
+    <cache-path name="camera_receipts" path="receipts/" />
+    <files-path name="stored_receipts" path="receipts/" />
+</paths>

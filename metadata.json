@@ -1,0 +1,6 @@
+{
+  "name": "Smart Family Finance",
+  "description": "Offline-first Indian household finance manager with integer-paise accounting, 24 budgeting strategies, live INR market rates, tax tracker, calculators, receipt OCR, SMS/CSV import, and encrypted backups.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

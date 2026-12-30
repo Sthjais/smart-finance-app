@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Smart Family Finance</string>
+    <string name="tab_home">होम</string>
+    <string name="tab_transactions">खाता</string>
+    <string name="tab_budget">बजट</string>
+    <string name="tab_savings">बचत</string>
+    <string name="tab_markets">बाज़ार</string>
+    <string name="tab_more">अधिक</string>
+    <string name="cd_toggle_privacy">राशि छुपाएं या दिखाएं</string>
+    <string name="cd_add_transaction">लेन-देन जोड़ें</string>
+    <string name="cd_back">वापस जाएं</string>
+    <string name="cd_refresh_rates">लाइव भाव अपडेट करें</string>
+    <string name="cd_month_prev">पिछला महीना</string>
+    <string name="cd_month_next">अगला महीना</string>
+    <string name="notif_channel_reminder">दैनिक खर्च रिमाइंडर</string>
+    <string name="notif_reminder_title">Smart Family Finance</string>
+    <string name="notif_reminder_body">आज के पारिवारिक खर्च दर्ज करने के लिए 1 मिनट निकालें।</string>
+</resources>
