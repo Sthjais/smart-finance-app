@@ -12,18 +12,24 @@ data class MergeReport(
     val addedInvestments: Int,
     val addedLoans: Int,
     val addedDeadlines: Int,
+    val addedBudgets: Int = 0,
+    val addedCustomCategories: Int = 0,
+    val addedSplitGroups: Int = 0,
+    val addedSplitExpenses: Int = 0,
 )
 
 /**
- * Conflict-free multi-device JSON Sync Bundle merge.
- * Compares content fingerprints (date|type|amountPaise|category|description|memberId)
- * before timestamps so identical records are counted as skippedDuplicates.
+ * Complete v3 Backup & Multi-Device Conflict-Free JSON Sync Bundle.
+ * Covers ALL 15 household tables plus portable AppSettings (excluding device-bound secrets)
+ * while staying backward-compatible with v1 and v2 bundles.
  */
 object SyncEngine {
 
+    const val BUNDLE_VERSION = 3
+
     fun exportStateToJson(state: HouseholdState): String {
         val root = JSONObject()
-        root.put("version", 1)
+        root.put("version", BUNDLE_VERSION)
         root.put("exportedAt", System.currentTimeMillis())
 
         val members = JSONArray()
@@ -44,6 +50,7 @@ object SyncEngine {
                 put("description", t.description); put("memberId", t.memberId)
                 put("toMemberId", t.toMemberId ?: JSONObject.NULL)
                 put("paymentMethod", t.paymentMethod); put("tags", t.tags)
+                put("receiptPath", t.receiptPath ?: JSONObject.NULL)
                 put("gstPaise", t.gstPaise); put("taxSection", t.taxSection)
                 put("updatedAt", t.updatedAt)
             })
@@ -106,6 +113,104 @@ object SyncEngine {
         }
         root.put("billDeadlines", bills)
 
+        // v2 tables
+        val budgets = JSONArray()
+        state.categoryBudgets.forEach { b ->
+            budgets.put(JSONObject().apply {
+                put("category", b.category); put("monthlyLimitPaise", b.monthlyLimitPaise)
+            })
+        }
+        root.put("categoryBudgets", budgets)
+
+        val recs = JSONArray()
+        state.recurringSchedules.forEach { r ->
+            recs.put(JSONObject().apply {
+                put("id", r.id); put("title", r.title); put("type", r.type)
+                put("amountPaise", r.amountPaise); put("category", r.category)
+                put("memberId", r.memberId); put("paymentMethod", r.paymentMethod)
+                put("dayOfMonth", r.dayOfMonth); put("lastSyncedMonth", r.lastSyncedMonth)
+            })
+        }
+        root.put("recurringSchedules", recs)
+
+        val snaps = JSONArray()
+        state.netWorthSnapshots.forEach { s ->
+            snaps.put(JSONObject().apply {
+                put("yearMonth", s.yearMonth); put("netWorthPaise", s.netWorthPaise)
+                put("assetsPaise", s.assetsPaise); put("debtPaise", s.debtPaise)
+            })
+        }
+        root.put("netWorthSnapshots", snaps)
+
+        val calcs = JSONArray()
+        state.savedCalculations.forEach { c ->
+            calcs.put(JSONObject().apply {
+                put("id", c.id); put("calculatorType", c.calculatorType)
+                put("title", c.title); put("summary", c.summary); put("createdAt", c.createdAt)
+            })
+        }
+        root.put("savedCalculations", calcs)
+
+        val insights = JSONArray()
+        state.insightStatuses.forEach { ins ->
+            insights.put(JSONObject().apply {
+                put("id", ins.id); put("status", ins.status); put("updatedAt", ins.updatedAt)
+            })
+        }
+        root.put("insightStatuses", insights)
+
+        val customCats = JSONArray()
+        state.customCategories.forEach { cc ->
+            customCats.put(JSONObject().apply {
+                put("id", cc.id); put("name", cc.name); put("type", cc.type)
+            })
+        }
+        root.put("customCategories", customCats)
+
+        val splitGroups = JSONArray()
+        state.splitGroups.forEach { sg ->
+            splitGroups.put(JSONObject().apply {
+                put("id", sg.id); put("name", sg.name); put("kind", sg.kind)
+                put("participantsCsv", sg.participantsCsv); put("createdAt", sg.createdAt)
+            })
+        }
+        root.put("splitGroups", splitGroups)
+
+        val splitExpenses = JSONArray()
+        state.splitExpenses.forEach { se ->
+            splitExpenses.put(JSONObject().apply {
+                put("id", se.id); put("groupId", se.groupId); put("title", se.title)
+                put("amountPaise", se.amountPaise); put("paidBy", se.paidBy)
+                put("splitMode", se.splitMode); put("splitsSpec", se.splitsSpec)
+                put("participantsCsv", se.participantsCsv); put("category", se.category)
+                put("date", se.date); put("isSettlement", se.isSettlement); put("createdAt", se.createdAt)
+            })
+        }
+        root.put("splitExpenses", splitExpenses)
+
+        val s = state.settings
+        root.put(
+            "settings",
+            JSONObject().apply {
+                put("darkMode", s.darkMode)
+                put("useSystemTheme", s.useSystemTheme)
+                put("themePalette", s.themePalette)
+                put("language", s.language)
+                put("fontScale", s.fontScale.toDouble())
+                put("hideAmounts", s.hideAmounts)
+                put("activeStrategyId", s.activeStrategyId)
+                put("planningIncomeOverridePaise", s.planningIncomeOverridePaise)
+                put("openingBalancePaise", s.openingBalancePaise)
+                put("syncOnOpen", s.syncOnOpen)
+                put("autoLockMinutes", s.autoLockMinutes)
+                put("eveningReminderEnabled", s.eveningReminderEnabled)
+                put("eveningReminderTime", s.eveningReminderTime)
+                put("showMarketsTab", s.showMarketsTab)
+                put("lastClosedMonth", s.lastClosedMonth)
+                put("lastBackupAtMillis", s.lastBackupAtMillis)
+            }
+        )
+
         return root.toString(2)
     }
 
@@ -143,6 +248,7 @@ object SyncEngine {
                         toMemberId = if (o.isNull("toMemberId")) null else o.optString("toMemberId"),
                         paymentMethod = o.optString("paymentMethod", "UPI"),
                         tags = o.optString("tags", ""),
+                        receiptPath = if (o.isNull("receiptPath")) null else o.optString("receiptPath"),
                         gstPaise = o.optLong("gstPaise", 0L),
                         taxSection = o.optString("taxSection", ""),
                         updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
@@ -246,6 +352,144 @@ object SyncEngine {
                 )
             }
         }
+        val budgets = mutableListOf<CategoryBudget>()
+        root.optJSONArray("categoryBudgets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                budgets.add(CategoryBudget(o.getString("category"), o.getLong("monthlyLimitPaise")))
+            }
+        }
+        val recs = mutableListOf<RecurringSchedule>()
+        root.optJSONArray("recurringSchedules")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                recs.add(
+                    RecurringSchedule(
+                        id = o.getString("id"),
+                        title = o.getString("title"),
+                        type = o.optString("type", TxType.EXPENSE.key),
+                        amountPaise = o.getLong("amountPaise"),
+                        category = o.optString("category", "Other"),
+                        memberId = o.optString("memberId", ""),
+                        paymentMethod = o.optString("paymentMethod", "UPI"),
+                        dayOfMonth = o.optInt("dayOfMonth", 1),
+                        lastSyncedMonth = o.optString("lastSyncedMonth", ""),
+                    )
+                )
+            }
+        }
+        val snaps = mutableListOf<NetWorthSnapshot>()
+        root.optJSONArray("netWorthSnapshots")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                snaps.add(
+                    NetWorthSnapshot(
+                        yearMonth = o.getString("yearMonth"),
+                        netWorthPaise = o.getLong("netWorthPaise"),
+                        assetsPaise = o.getLong("assetsPaise"),
+                        debtPaise = o.getLong("debtPaise"),
+                    )
+                )
+            }
+        }
+        val calcs = mutableListOf<SavedCalculation>()
+        root.optJSONArray("savedCalculations")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                calcs.add(
+                    SavedCalculation(
+                        id = o.getString("id"),
+                        calculatorType = o.optString("calculatorType", "SIP"),
+                        title = o.optString("title", ""),
+                        summary = o.optString("summary", ""),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    )
+                )
+            }
+        }
+        val insights = mutableListOf<InsightStatus>()
+        root.optJSONArray("insightStatuses")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                insights.add(
+                    InsightStatus(
+                        id = o.getString("id"),
+                        status = o.optString("status", "dismissed"),
+                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                    )
+                )
+            }
+        }
+        val customCats = mutableListOf<CustomCategory>()
+        root.optJSONArray("customCategories")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                customCats.add(CustomCategory(o.getString("id"), o.getString("name"), o.optString("type", TxType.EXPENSE.key)))
+            }
+        }
+        val splitGroups = mutableListOf<SplitGroup>()
+        root.optJSONArray("splitGroups")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                splitGroups.add(
+                    SplitGroup(
+                        id = o.getString("id"),
+                        name = o.getString("name"),
+                        kind = o.optString("kind", "tour"),
+                        participantsCsv = o.optString("participantsCsv", ""),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    )
+                )
+            }
+        }
+        val splitExpenses = mutableListOf<SplitExpense>()
+        root.optJSONArray("splitExpenses")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                splitExpenses.add(
+                    SplitExpense(
+                        id = o.getString("id"),
+                        groupId = o.getString("groupId"),
+                        title = o.optString("title", ""),
+                        amountPaise = o.getLong("amountPaise"),
+                        paidBy = o.optString("paidBy", ""),
+                        splitMode = o.optString("splitMode", "equal"),
+                        splitsSpec = o.optString("splitsSpec", ""),
+                        participantsCsv = o.optString("participantsCsv", ""),
+                        category = o.optString("category", "Travel"),
+                        date = o.optString("date", ""),
+                        isSettlement = o.optBoolean("isSettlement", false),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    )
+                )
+            }
+        }
+        val restoredSettings = root.optJSONObject("settings")?.let { so ->
+            fallbackSettings.copy(
+                darkMode = so.optBoolean("darkMode", fallbackSettings.darkMode),
+                useSystemTheme = so.optBoolean("useSystemTheme", fallbackSettings.useSystemTheme),
+                themePalette = so.optString("themePalette", fallbackSettings.themePalette),
+                language = so.optString("language", fallbackSettings.language),
+                fontScale = so.optDouble("fontScale", fallbackSettings.fontScale.toDouble()).toFloat().coerceIn(0.85f, 1.32f),
+                hideAmounts = so.optBoolean("hideAmounts", fallbackSettings.hideAmounts),
+                activeStrategyId = so.optString("activeStrategyId", fallbackSettings.activeStrategyId),
+                planningIncomeOverridePaise = so.optLong("planningIncomeOverridePaise", fallbackSettings.planningIncomeOverridePaise),
+                openingBalancePaise = so.optLong("openingBalancePaise", fallbackSettings.openingBalancePaise),
+                syncOnOpen = so.optBoolean("syncOnOpen", fallbackSettings.syncOnOpen),
+                // Device-bound security stays safely reset on restore so user is never locked out
+                appPinHash = "",
+                biometricEnabled = false,
+                autoLockMinutes = so.optInt("autoLockMinutes", fallbackSettings.autoLockMinutes),
+                eveningReminderEnabled = so.optBoolean("eveningReminderEnabled", fallbackSettings.eveningReminderEnabled),
+                eveningReminderTime = so.optString("eveningReminderTime", fallbackSettings.eveningReminderTime),
+                showMarketsTab = so.optBoolean("showMarketsTab", fallbackSettings.showMarketsTab),
+                lastClosedMonth = so.optString("lastClosedMonth", fallbackSettings.lastClosedMonth),
+                lastBackupAtMillis = so.optLong("lastBackupAtMillis", fallbackSettings.lastBackupAtMillis),
+                hasSeededSampleData = true,
+                onboardingCompleted = true,
+            )
+        } ?: fallbackSettings.copy(hasSeededSampleData = true, onboardingCompleted = true)
+
         return HouseholdState(
             members = members,
             transactions = txs,
@@ -254,7 +498,15 @@ object SyncEngine {
             loans = loans,
             investments = invs,
             billDeadlines = bills,
-            settings = fallbackSettings,
+            recurringSchedules = recs,
+            savedCalculations = calcs,
+            insightStatuses = insights,
+            categoryBudgets = budgets,
+            netWorthSnapshots = snaps,
+            customCategories = customCats,
+            splitGroups = splitGroups,
+            splitExpenses = splitExpenses,
+            settings = restoredSettings,
         )
     }
 
@@ -290,10 +542,7 @@ object SyncEngine {
         val localGoals = local.goals.associateBy { it.id }.toMutableMap()
         var addedGoals = 0
         incoming.goals.forEach { g ->
-            if (!localGoals.containsKey(g.id)) {
-                localGoals[g.id] = g
-                addedGoals++
-            }
+            if (!localGoals.containsKey(g.id)) { localGoals[g.id] = g; addedGoals++ }
         }
 
         val localContribs = local.contributions.associateBy { it.id }.toMutableMap()
@@ -317,6 +566,51 @@ object SyncEngine {
             if (!localBills.containsKey(b.id)) { localBills[b.id] = b; addedBills++ }
         }
 
+        val localBudgets = local.categoryBudgets.associateBy { it.category }.toMutableMap()
+        var addedBudgets = 0
+        incoming.categoryBudgets.forEach { b ->
+            if (!localBudgets.containsKey(b.category)) { localBudgets[b.category] = b; addedBudgets++ }
+        }
+
+        val localRecs = local.recurringSchedules.associateBy { it.id }.toMutableMap()
+        incoming.recurringSchedules.forEach { r -> if (!localRecs.containsKey(r.id)) localRecs[r.id] = r }
+
+        val localSnaps = local.netWorthSnapshots.associateBy { it.yearMonth }.toMutableMap()
+        incoming.netWorthSnapshots.forEach { s -> if (!localSnaps.containsKey(s.yearMonth)) localSnaps[s.yearMonth] = s }
+
+        val localCalcs = local.savedCalculations.associateBy { it.id }.toMutableMap()
+        incoming.savedCalculations.forEach { c -> if (!localCalcs.containsKey(c.id)) localCalcs[c.id] = c }
+
+        val localInsights = local.insightStatuses.associateBy { it.id }.toMutableMap()
+        incoming.insightStatuses.forEach { ins ->
+            val cur = localInsights[ins.id]
+            if (cur == null || ins.updatedAt > cur.updatedAt) localInsights[ins.id] = ins
+        }
+
+        val localCustomCats = local.customCategories.associateBy { it.id }.toMutableMap()
+        val localCatNames = local.customCategories.map { "${it.type}|${it.name.lowercase().trim()}" }.toMutableSet()
+        var addedCats = 0
+        incoming.customCategories.forEach { cc ->
+            val key = "${cc.type}|${cc.name.lowercase().trim()}"
+            if (!localCustomCats.containsKey(cc.id) && !localCatNames.contains(key)) {
+                localCustomCats[cc.id] = cc
+                localCatNames.add(key)
+                addedCats++
+            }
+        }
+
+        val localGroups = local.splitGroups.associateBy { it.id }.toMutableMap()
+        var addedGroups = 0
+        incoming.splitGroups.forEach { g ->
+            if (!localGroups.containsKey(g.id)) { localGroups[g.id] = g; addedGroups++ }
+        }
+
+        val localSplitExps = local.splitExpenses.associateBy { it.id }.toMutableMap()
+        var addedSplitExps = 0
+        incoming.splitExpenses.forEach { e ->
+            if (!localSplitExps.containsKey(e.id)) { localSplitExps[e.id] = e; addedSplitExps++ }
+        }
+
         return MergeReport(
             mergedState = local.copy(
                 members = localMembers.values.toList(),
@@ -326,6 +620,14 @@ object SyncEngine {
                 loans = localLoans.values.toList(),
                 investments = localInvs.values.toList(),
                 billDeadlines = localBills.values.sortedBy { it.dueDate },
+                categoryBudgets = localBudgets.values.sortedBy { it.category },
+                recurringSchedules = localRecs.values.sortedBy { it.dayOfMonth },
+                netWorthSnapshots = localSnaps.values.sortedBy { it.yearMonth },
+                savedCalculations = localCalcs.values.sortedByDescending { it.createdAt },
+                insightStatuses = localInsights.values.toList(),
+                customCategories = localCustomCats.values.sortedBy { it.name },
+                splitGroups = localGroups.values.sortedByDescending { it.createdAt },
+                splitExpenses = localSplitExps.values.sortedByDescending { it.date },
             ),
             addedTransactions = addedTx,
             skippedDuplicates = skippedDupes,
@@ -334,6 +636,10 @@ object SyncEngine {
             addedInvestments = addedInvs,
             addedLoans = addedLoans,
             addedDeadlines = addedBills,
+            addedBudgets = addedBudgets,
+            addedCustomCategories = addedCats,
+            addedSplitGroups = addedGroups,
+            addedSplitExpenses = addedSplitExps,
         )
     }
 }

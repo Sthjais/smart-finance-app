@@ -25,6 +25,9 @@ class FinanceRepository(private val dao: FinanceDao) {
         dao.observeSettings(),
         dao.observeCategoryBudgets(),
         dao.observeNetWorthSnapshots(),
+        dao.observeCustomCategories(),
+        dao.observeSplitGroups(),
+        dao.observeSplitExpenses(),
     ) { arr: Array<Any?> ->
         val members = (arr[0] as List<FamilyMemberEntity>).map { it.toDomain() }
         val txs = (arr[1] as List<TransactionEntity>).map { it.toDomain() }
@@ -41,6 +44,9 @@ class FinanceRepository(private val dao: FinanceDao) {
         val settings = (arr[12] as AppSettingsEntity?)?.toDomain() ?: AppSettings()
         val budgets = (arr[13] as List<CategoryBudgetEntity>).map { it.toDomain() }
         val snapshots = (arr[14] as List<NetWorthSnapshotEntity>).map { it.toDomain() }
+        val customCats = (arr[15] as List<CustomCategoryEntity>).map { it.toDomain() }
+        val splitGroups = (arr[16] as List<SplitGroupEntity>).map { it.toDomain() }
+        val splitExpenses = (arr[17] as List<SplitExpenseEntity>).map { it.toDomain() }
         HouseholdState(
             members = members,
             transactions = txs,
@@ -55,16 +61,68 @@ class FinanceRepository(private val dao: FinanceDao) {
             auditLogs = logs,
             categoryBudgets = budgets,
             netWorthSnapshots = snapshots,
+            customCategories = customCats,
+            splitGroups = splitGroups,
+            splitExpenses = splitExpenses,
             marketOverview = market,
             settings = settings,
         )
     }
 
-    suspend fun ensureSeeded() {
+    suspend fun isOnboardingNeeded(): Boolean {
         val current = dao.getSettingsOnce()
-        if (current == null || !current.hasSeededSampleData) {
-            resetToSampleData()
-        }
+        return current == null || (!current.onboardingCompleted && !current.hasSeededSampleData)
+    }
+
+    suspend fun startBlankWorkspace(
+        primaryName: String,
+        monthlyIncomePaise: Long,
+        openingBalancePaise: Long,
+        language: String,
+        themePalette: String,
+        darkMode: Boolean,
+    ) {
+        dao.clearMembers()
+        dao.clearTransactions()
+        dao.clearGoals()
+        dao.clearContributions()
+        dao.clearLoans()
+        dao.clearInvestments()
+        dao.clearDeadlines()
+        dao.clearRecurring()
+        dao.clearCalculations()
+        dao.clearInsights()
+        dao.clearCategoryBudgets()
+        dao.clearNetWorthSnapshots()
+        dao.clearCustomCategories()
+        dao.clearSplitGroups()
+        dao.clearSplitExpenses()
+        dao.clearAuditLogs()
+
+        dao.upsertMember(
+            FamilyMemberEntity(
+                id = "m_primary",
+                name = primaryName.trim().ifBlank { "Me" },
+                role = "Primary",
+                avatarColorHex = 0xFF2563EBL,
+                monthlyIncomePaise = monthlyIncomePaise.coerceAtLeast(0L),
+                pinHash = "",
+            )
+        )
+        dao.upsertSettings(
+            AppSettingsEntity.fromDomain(
+                AppSettings(
+                    darkMode = darkMode,
+                    useSystemTheme = false,
+                    themePalette = themePalette,
+                    language = language,
+                    openingBalancePaise = openingBalancePaise.coerceAtLeast(0L),
+                    hasSeededSampleData = true,
+                    onboardingCompleted = true,
+                )
+            )
+        )
+        log("Blank Setup", "Started fresh household ledger for ${primaryName.trim().ifBlank { "Me" }}")
     }
 
     suspend fun resetToSampleData() {
@@ -93,8 +151,57 @@ class FinanceRepository(private val dao: FinanceDao) {
         dao.upsertCategoryBudgets(seed.categoryBudgets.map(CategoryBudgetEntity::fromDomain))
         dao.upsertNetWorthSnapshots(seed.netWorthSnapshots.map(NetWorthSnapshotEntity::fromDomain))
         dao.upsertMarketOverview(MarketOverviewEntity.fromDomain(seed.marketOverview))
-        dao.upsertSettings(AppSettingsEntity.fromDomain(seed.settings))
+        dao.upsertSettings(
+            AppSettingsEntity.fromDomain(
+                seed.settings.copy(hasSeededSampleData = true, onboardingCompleted = true)
+            )
+        )
         log("Sample Data Loaded", "Initialized Sharma Family offline household ledger")
+    }
+
+    suspend fun freshStartWipeAllData(keepSettings: AppSettings) {
+        dao.clearMembers()
+        dao.clearTransactions()
+        dao.clearGoals()
+        dao.clearContributions()
+        dao.clearLoans()
+        dao.clearInvestments()
+        dao.clearDeadlines()
+        dao.clearRecurring()
+        dao.clearCalculations()
+        dao.clearInsights()
+        dao.clearCategoryBudgets()
+        dao.clearNetWorthSnapshots()
+        dao.clearCustomCategories()
+        dao.clearSplitGroups()
+        dao.clearSplitExpenses()
+        dao.clearAuditLogs()
+
+        // Seed a single empty primary profile so the user can add entries immediately
+        dao.upsertMember(
+            FamilyMemberEntity(
+                id = "m_primary",
+                name = "Me",
+                role = "Primary",
+                avatarColorHex = 0xFF2563EBL,
+                monthlyIncomePaise = 0L,
+                pinHash = "",
+            )
+        )
+        dao.upsertSettings(
+            AppSettingsEntity.fromDomain(
+                keepSettings.copy(
+                    openingBalancePaise = 0L,
+                    planningIncomeOverridePaise = 0L,
+                    selectedMemberId = null,
+                    lastSyncedMonthBanner = "",
+                    hasSeededSampleData = true,
+                    onboardingCompleted = true,
+                    lastClosedMonth = "",
+                )
+            )
+        )
+        log("Fresh Start", "All financial records cleared for a clean start")
     }
 
     suspend fun replaceState(state: HouseholdState) {
@@ -105,6 +212,15 @@ class FinanceRepository(private val dao: FinanceDao) {
         dao.clearLoans()
         dao.clearInvestments()
         dao.clearDeadlines()
+        dao.clearCategoryBudgets()
+        dao.clearRecurring()
+        dao.clearNetWorthSnapshots()
+        dao.clearCalculations()
+        dao.clearInsights()
+        dao.clearCustomCategories()
+        dao.clearSplitGroups()
+        dao.clearSplitExpenses()
+
         dao.upsertMembers(state.members.map(FamilyMemberEntity::fromDomain))
         dao.upsertTransactions(state.transactions.map(TransactionEntity::fromDomain))
         dao.upsertGoals(state.goals.map(SavingsGoalEntity::fromDomain))
@@ -112,6 +228,14 @@ class FinanceRepository(private val dao: FinanceDao) {
         dao.upsertLoans(state.loans.map(LoanEntity::fromDomain))
         dao.upsertInvestments(state.investments.map(InvestmentEntity::fromDomain))
         dao.upsertBillDeadlines(state.billDeadlines.map(BillDeadlineEntity::fromDomain))
+        dao.upsertCategoryBudgets(state.categoryBudgets.map(CategoryBudgetEntity::fromDomain))
+        dao.upsertRecurring(state.recurringSchedules.map(RecurringScheduleEntity::fromDomain))
+        dao.upsertNetWorthSnapshots(state.netWorthSnapshots.map(NetWorthSnapshotEntity::fromDomain))
+        dao.upsertCalculations(state.savedCalculations.map(SavedCalculationEntity::fromDomain))
+        dao.upsertInsightStatuses(state.insightStatuses.map(InsightStatusEntity::fromDomain))
+        dao.upsertCustomCategories(state.customCategories.map(CustomCategoryEntity::fromDomain))
+        dao.upsertSplitGroups(state.splitGroups.map(SplitGroupEntity::fromDomain))
+        dao.upsertSplitExpenses(state.splitExpenses.map(SplitExpenseEntity::fromDomain))
         dao.upsertSettings(AppSettingsEntity.fromDomain(state.settings))
     }
 
@@ -226,6 +350,35 @@ class FinanceRepository(private val dao: FinanceDao) {
 
     suspend fun upsertNetWorthSnapshot(snapshot: NetWorthSnapshot) {
         dao.upsertNetWorthSnapshot(NetWorthSnapshotEntity.fromDomain(snapshot))
+    }
+
+    suspend fun upsertCustomCategory(cat: CustomCategory) {
+        dao.upsertCustomCategory(CustomCategoryEntity.fromDomain(cat))
+        log("Custom Category", "${cat.name} (${cat.type})")
+    }
+
+    suspend fun deleteCustomCategory(id: String) {
+        dao.deleteCustomCategory(id)
+    }
+
+    suspend fun upsertSplitGroup(group: SplitGroup) {
+        dao.upsertSplitGroup(SplitGroupEntity.fromDomain(group))
+        log("Split Group Saved", group.name)
+    }
+
+    suspend fun deleteSplitGroup(id: String) {
+        dao.deleteSplitExpensesForGroup(id)
+        dao.deleteSplitGroup(id)
+        log("Split Group Deleted", id)
+    }
+
+    suspend fun upsertSplitExpense(exp: SplitExpense) {
+        dao.upsertSplitExpense(SplitExpenseEntity.fromDomain(exp))
+        log("Split Entry", "${exp.title} ${Money.formatINR(exp.amountPaise)}")
+    }
+
+    suspend fun deleteSplitExpense(id: String) {
+        dao.deleteSplitExpense(id)
     }
 
     fun getDatabaseSizeBytes(dbFile: File): Long = if (dbFile.exists()) dbFile.length() else 0L

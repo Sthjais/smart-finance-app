@@ -21,7 +21,7 @@ object BiometricHelper {
 
     fun promptUnlock(
         activity: FragmentActivity,
-        title: String = "Unlock Smart Family Finance",
+        title: String = "Unlock Super Finance",
         subtitle: String = "Verify your fingerprint or face",
         onSuccess: () -> Unit,
         onError: (String) -> Unit,

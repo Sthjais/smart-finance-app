@@ -1,0 +1,37 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <!-- Soft pastel circular backdrop -->
+    <path
+        android:fillColor="#DBEAFE"
+        android:pathData="M60,10 A50,50 0 1,0 60,110 A50,50 0 1,0 60,10 Z" />
+    <!-- Receipt body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#2563EB"
+        android:strokeWidth="2.5"
+        android:strokeLineJoin="round"
+        android:pathData="M34,26 L86,26 C88.2,26 90,27.8 90,30 L90,94 L82,88 L74,94 L66,88 L58,94 L50,88 L42,94 L34,88 L30,94 L30,30 C30,27.8 31.8,26 34,26 Z" />
+    <!-- Subtle header bar -->
+    <path
+        android:fillColor="#BFDBFE"
+        android:pathData="M42,38 L78,38 C79.1,38 80,38.9 80,40 L80,44 C80,45.1 79.1,46 78,46 L42,46 C40.9,46 40,45.1 40,44 L40,40 C40,38.9 40.9,38 42,38 Z" />
+    <!-- Line rows -->
+    <path
+        android:strokeColor="#93C5FD"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M42,58 L70,58 M42,70 L78,70 M42,80 L58,80" />
+    <!-- Small rupee dot accent -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M82,58 A8,8 0 1,0 82,74 A8,8 0 1,0 82,58 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M78,66 L81,69 L86,63" />
+</vector>

@@ -24,10 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.*
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
-import com.example.ui.theme.DebtAmber
-import com.example.ui.theme.ExpenseRose
-import com.example.ui.theme.IncomeGreen
-import com.example.ui.theme.SavingTeal
+import com.example.ui.theme.LocalSffTokens
 
 @Composable
 fun BudgetScreen(
@@ -39,6 +36,7 @@ fun BudgetScreen(
 ) {
     val lang = state.settings.language
     val hide = state.settings.hideAmounts
+    val extras = LocalSffTokens.current
     val expectedInc = remember(state.members) { state.members.sumOf { it.monthlyIncomePaise } }
     val cashFlow = remember(state.transactions, activeMonth, state.settings, expectedInc) {
         AccountingEngine.calculateMonthlyCashFlow(
@@ -55,7 +53,10 @@ fun BudgetScreen(
         )
     }
     var groupFilter by remember { mutableStateOf("All") }
+    var showAllStrategies by remember { mutableStateOf(false) }
     var editingEnvelope by remember { mutableStateOf<Pair<String, Long>?>(null) } // category to currentLimitPaise
+
+    val subScan = remember(state.transactions) { SubscriptionDetector.scan(state.transactions) }
 
     val envelopeStatuses = remember(state.transactions, state.categoryBudgets, activeMonth, state.settings.selectedMemberId) {
         PeriodAnalytics.categoryBudgetStatuses(
@@ -67,9 +68,18 @@ fun BudgetScreen(
     }
 
     val baseIncome = maxOf(state.settings.planningIncomeOverridePaise, cashFlow.incomePaise, expectedInc)
-    val strategies = remember(groupFilter) {
+    val allFilteredStrategies = remember(groupFilter) {
         if (groupFilter == "All") StrategyEngine.ALL_STRATEGIES
         else StrategyEngine.ALL_STRATEGIES.filter { it.group == groupFilter }
+    }
+    val strategies = remember(allFilteredStrategies, showAllStrategies, state.settings.activeStrategyId, groupFilter) {
+        if (showAllStrategies || groupFilter != "All") {
+            allFilteredStrategies
+        } else {
+            val top = allFilteredStrategies.take(5)
+            val activeStrat = allFilteredStrategies.firstOrNull { it.id == state.settings.activeStrategyId }
+            if (activeStrat != null && top.none { it.id == activeStrat.id }) listOf(activeStrat) + top.take(4) else top
+        }
     }
 
     LazyColumn(
@@ -126,7 +136,7 @@ fun BudgetScreen(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("Save/Debt", style = MaterialTheme.typography.labelSmall)
-                        MoneyText(targetSave, hide, color = SavingTeal, fontSizeSp = 13f, compact = true)
+                        MoneyText(targetSave, hide, color = extras.positive, fontSizeSp = 13f, compact = true)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -148,7 +158,7 @@ fun BudgetScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Category Budget Envelopes",
+                            AppStrings.tr("category_envelopes", lang),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -158,29 +168,32 @@ fun BudgetScreen(
                             when {
                                 overCount > 0 -> "$overCount over budget • $nearCount near limit"
                                 nearCount > 0 -> "$nearCount approaching monthly cap"
-                                envelopeStatuses.isEmpty() -> "Set monthly ₹ caps to catch overspending early"
-                                else -> "All ${envelopeStatuses.size} envelopes are on track"
+                                envelopeStatuses.isEmpty() -> if (lang == "hi") "ज्यादा खर्च रोकने के लिए मासिक सीमा तय करें" else "Set monthly ₹ caps to catch overspending early"
+                                else -> if (lang == "hi") "सभी ${envelopeStatuses.size} सीमाएं नियंत्रण में हैं" else "All ${envelopeStatuses.size} envelopes are on track"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = when {
-                                overCount > 0 -> ExpenseRose
-                                nearCount > 0 -> DebtAmber
+                                overCount > 0 -> extras.alert
+                                nearCount > 0 -> extras.warning
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
                     }
+                    val allExpCats = remember(state.customCategories) {
+                        (EXPENSE_CATEGORIES + state.customCategories.filter { it.type == TxType.EXPENSE.key }.map { it.name }).distinct()
+                    }
                     FilledTonalButton(
                         onClick = {
-                            val firstUnset = EXPENSE_CATEGORIES.firstOrNull { cat ->
+                            val firstUnset = allExpCats.firstOrNull { cat ->
                                 state.categoryBudgets.none { it.category == cat }
-                            } ?: EXPENSE_CATEGORIES.first()
+                            } ?: allExpCats.first()
                             editingEnvelope = firstUnset to 500_000L
                         },
                         modifier = Modifier.testTag("add_budget_envelope_btn"),
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Set Cap")
+                        Text(AppStrings.tr("set_cap", lang))
                     }
                 }
 
@@ -188,9 +201,9 @@ fun BudgetScreen(
                     Spacer(Modifier.height(10.dp))
                     envelopeStatuses.forEachIndexed { idx, st ->
                         val barColor = when {
-                            st.isOverBudget -> ExpenseRose
-                            st.isNearLimit -> DebtAmber
-                            else -> IncomeGreen
+                            st.isOverBudget -> extras.alert
+                            st.isNearLimit -> extras.warning
+                            else -> extras.positive
                         }
                         val pctInt = (st.pctUsed * 100f).toInt()
                         Column(
@@ -218,12 +231,12 @@ fun BudgetScreen(
                                     Text(st.category, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                     if (st.isOverBudget) {
                                         Spacer(Modifier.width(6.dp))
-                                        Surface(shape = RoundedCornerShape(6.dp), color = ExpenseRose.copy(alpha = 0.14f)) {
+                                        Surface(shape = RoundedCornerShape(6.dp), color = extras.alert.copy(alpha = 0.14f)) {
                                             Text(
                                                 "OVER",
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = ExpenseRose,
+                                                color = extras.alert,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
@@ -259,6 +272,55 @@ fun BudgetScreen(
             }
         }
 
+        // Detected Recurring Subscriptions & Price-Hike Alerts
+        if (subScan.subscriptions.isNotEmpty()) {
+            item {
+                SffCard(modifier = Modifier.testTag("budget_subscriptions_card")) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (lang == "hi") "आवर्ती बिल और सब्सक्रिप्शन" else "Detected Subscriptions & Bills",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                if (subScan.hikeCount > 0) "${subScan.hikeCount} price hike alert(s) • ${subScan.subscriptions.size} repeating"
+                                else "${subScan.subscriptions.size} monthly repeating expense(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (subScan.hikeCount > 0) extras.alert else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        MoneyText(subScan.totalMonthlyBurnPaise, hide, color = MaterialTheme.colorScheme.primary, fontSizeSp = 15f, fontWeight = FontWeight.Bold, compact = true)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    subScan.subscriptions.take(5).forEachIndexed { idx, sub ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(sub.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${AppStrings.categoryLabel(sub.category, lang)} • ${sub.monthsSeen} mo • ${sub.paymentMethod}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                MoneyText(sub.latestAmountPaise, hide, fontSizeSp = 14f, fontWeight = FontWeight.Bold)
+                                if (sub.isPriceHike) {
+                                    Text(
+                                        "↑ +${Money.formatINRCompact(sub.priceHikePaise, hide)} (${"%.0f".format(sub.priceHikePct)}%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = extras.alert,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                        if (idx < minOf(4, subScan.subscriptions.lastIndex)) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+        }
+
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf("All", "Budget Allocation", "Savings", "Debt")) { grp ->
@@ -268,7 +330,23 @@ fun BudgetScreen(
         }
 
         item {
-            Text(AppStrings.tr("strategies_24", lang), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (groupFilter == "All" && !showAllStrategies)
+                        (if (lang == "hi") "शीर्ष 5 बजट रणनीतियाँ" else "Top 5 Recommended Strategies")
+                    else AppStrings.tr("strategies_24", lang),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (groupFilter == "All") {
+                    TextButton(
+                        onClick = { showAllStrategies = !showAllStrategies },
+                        modifier = Modifier.testTag("toggle_all_strategies_btn"),
+                    ) {
+                        Text(if (showAllStrategies) "Show Top 5" else "Show All 24")
+                    }
+                }
+            }
         }
 
         items(strategies, key = { it.id }) { strat ->
@@ -310,8 +388,11 @@ fun BudgetScreen(
             title = { Text("Set Category Monthly Cap") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val pickerCats = remember(state.customCategories) {
+                        (EXPENSE_CATEGORIES + state.customCategories.filter { it.type == TxType.EXPENSE.key }.map { it.name }).distinct()
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(EXPENSE_CATEGORIES) { cat ->
+                        items(pickerCats) { cat ->
                             FilterChip(
                                 selected = selectedCat == cat,
                                 onClick = {
@@ -319,7 +400,7 @@ fun BudgetScreen(
                                     val existing = state.categoryBudgets.firstOrNull { it.category == cat }?.monthlyLimitPaise ?: 0L
                                     if (existing > 0L) limitText = "%.0f".format(Money.fromPaise(existing))
                                 },
-                                label = { Text(cat) },
+                                label = { Text(AppStrings.categoryLabel(cat, lang)) },
                             )
                         }
                     }

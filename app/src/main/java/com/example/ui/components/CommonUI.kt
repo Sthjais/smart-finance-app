@@ -5,13 +5,24 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -25,14 +36,21 @@ import com.example.ui.theme.*
 fun SffCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
-    contentPadding: Dp = 16.dp,
+    contentPadding: Dp = 20.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val extras = LocalSffTokens.current
+    val radius = extras.cardCornerRadius
+    val shape = RoundedCornerShape(radius)
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp)),
-        shape = RoundedCornerShape(18.dp),
+            .then(
+                if (!extras.isDark) Modifier.shadow(elevation = 4.dp, shape = shape, ambientColor = Color.Black.copy(alpha = 0.06f), spotColor = Color.Black.copy(alpha = 0.05f))
+                else Modifier
+            )
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+        shape = shape,
         color = containerColor,
         tonalElevation = 0.dp,
     ) {
@@ -46,33 +64,73 @@ fun MoneyText(
     hideAmounts: Boolean,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurface,
-    fontSizeSp: Float = 15f,
-    fontWeight: FontWeight = FontWeight.SemiBold,
+    fontSizeSp: Float = 16f,
+    fontWeight: FontWeight = FontWeight.Bold,
     compact: Boolean = false,
 ) {
+    val scale = LocalSffTokens.current.fontScale
     val text = if (compact) Money.formatINRCompact(paise, hideAmounts) else Money.formatINR(paise, hideAmounts)
     Text(
         text = text,
         modifier = modifier,
         color = color,
-        style = TabularMoneyStyle.copy(fontSize = fontSizeSp.sp, fontWeight = fontWeight),
+        style = TabularMoneyStyle.copy(fontSize = (fontSizeSp * scale).sp, fontWeight = fontWeight),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
 }
 
 @Composable
+fun AnimatedMoneyText(
+    paise: Long,
+    hideAmounts: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    fontSizeSp: Float = 32f,
+    fontWeight: FontWeight = FontWeight.Bold,
+    compact: Boolean = false,
+) {
+    val startRef = androidx.compose.runtime.remember { longArrayOf(paise) }
+    val shownRef = androidx.compose.runtime.remember { longArrayOf(paise) }
+    val anim = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(1f) }
+    androidx.compose.runtime.LaunchedEffect(paise) {
+        if (shownRef[0] != paise) {
+            startRef[0] = shownRef[0]
+            anim.snapTo(0f)
+            anim.animateTo(1f, animationSpec = tween(durationMillis = 480))
+        }
+    }
+    val displayPaise = if (hideAmounts) {
+        shownRef[0] = paise
+        paise
+    } else {
+        val current = (startRef[0] + (paise - startRef[0]).toDouble() * anim.value.toDouble()).toLong()
+        shownRef[0] = current
+        current
+    }
+    MoneyText(
+        paise = displayPaise,
+        hideAmounts = hideAmounts,
+        modifier = modifier,
+        color = color,
+        fontSizeSp = fontSizeSp,
+        fontWeight = fontWeight,
+        compact = compact,
+    )
+}
+
+@Composable
 fun MemberAvatar(
     member: FamilyMember?,
-    size: Dp = 36.dp,
+    size: Dp = 40.dp,
     modifier: Modifier = Modifier,
 ) {
-    val bg = Color(member?.avatarColorHex ?: 0xFF047857)
+    val bg = Color(member?.avatarColorHex ?: 0xFF2563EBL)
     val initials = member?.name?.split(" ")
         ?.take(2)
         ?.mapNotNull { it.firstOrNull()?.uppercaseChar() }
         ?.joinToString("")
-        ?.ifBlank { "F" } ?: "F"
+        ?.ifBlank { "M" } ?: "M"
     Box(
         modifier = modifier
             .size(size)
@@ -89,14 +147,84 @@ fun MemberAvatar(
     }
 }
 
+data class CategoryBadgeStyle(
+    val icon: ImageVector,
+    val bg: Color,
+    val ink: Color,
+)
+
+/**
+ * Returns clean rounded line icon + calming pastel circular badge matching the user's design tokens:
+ * Lavender (#DDD6FE) subscriptions, Mint (#A7F3D0) groceries, Peach (#FED7AA) dining, Sky (#BAE6FD) transport, etc.
+ */
 @Composable
-fun txTypeColor(type: String): Color = when (type) {
-    TxType.INCOME.key -> IncomeGreen
-    TxType.EXPENSE.key -> ExpenseRose
-    TxType.SAVING.key -> SavingTeal
-    TxType.DEBT_PAYMENT.key -> DebtAmber
-    TxType.TRANSFER.key -> TransferBlue
-    else -> MaterialTheme.colorScheme.onSurface
+fun categoryBadgeStyle(category: String): CategoryBadgeStyle {
+    val isDark = LocalSffTokens.current.isDark
+    val lower = category.lowercase()
+    val raw = when {
+        "grocer" in lower -> Triple(Icons.Outlined.ShoppingCart, PastelMint, PastelMintInk)
+        "dining" in lower || "food" in lower -> Triple(Icons.Outlined.Restaurant, PastelPeach, PastelPeachInk)
+        "transport" in lower || "fuel" in lower -> Triple(Icons.Outlined.DirectionsCar, PastelSky, PastelSkyInk)
+        "subscrip" in lower -> Triple(Icons.Outlined.Autorenew, PastelLavender, PastelLavenderInk)
+        "rent" in lower || "hous" in lower -> Triple(Icons.Outlined.Home, PastelIndigo, PastelIndigoInk)
+        "utilit" in lower || "electric" in lower -> Triple(Icons.Outlined.Bolt, PastelButter, PastelButterInk)
+        "medic" in lower || "health" in lower -> Triple(Icons.Outlined.MedicalServices, PastelRose, PastelRoseInk)
+        "educat" in lower || "school" in lower -> Triple(Icons.Outlined.School, PastelSky, PastelSkyInk)
+        "shop" in lower -> Triple(Icons.Outlined.ShoppingBag, PastelPeach, PastelPeachInk)
+        "entertain" in lower -> Triple(Icons.Outlined.Movie, PastelLavender, PastelLavenderInk)
+        "travel" in lower -> Triple(Icons.Outlined.Flight, PastelSky, PastelSkyInk)
+        "insur" in lower -> Triple(Icons.Outlined.Shield, PastelIndigo, PastelIndigoInk)
+        "gift" in lower || "charit" in lower -> Triple(Icons.Outlined.CardGiftcard, PastelRose, PastelRoseInk)
+        "salary" in lower || "income" in lower || "bonus" in lower || "freelance" in lower || "dividend" in lower || "interest" in lower || "refund" in lower ->
+            Triple(Icons.Outlined.TrendingUp, PastelMint, PastelMintInk)
+        "emi" in lower || "loan" in lower || "credit card" in lower || "debt" in lower ->
+            Triple(Icons.Outlined.AccountBalance, PastelButter, PastelButterInk)
+        "sip" in lower || "ppf" in lower || "nps" in lower || "fd" in lower || "saving" in lower || "gold" in lower || "epf" in lower || "emergency" in lower ->
+            Triple(Icons.Outlined.Savings, PastelMint, PastelMintInk)
+        "transfer" in lower -> Triple(Icons.Outlined.SwapHoriz, PastelIndigo, PastelIndigoInk)
+        else -> Triple(Icons.Outlined.ReceiptLong, PastelSlate, PastelSlateInk)
+    }
+    return if (isDark) {
+        CategoryBadgeStyle(raw.first, raw.second.copy(alpha = 0.22f), raw.second)
+    } else {
+        CategoryBadgeStyle(raw.first, raw.second, raw.third)
+    }
+}
+
+@Composable
+fun CategoryIconBadge(
+    category: String,
+    size: Dp = 40.dp,
+    modifier: Modifier = Modifier,
+) {
+    val style = categoryBadgeStyle(category)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(style.bg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = style.icon,
+            contentDescription = category,
+            tint = style.ink,
+            modifier = Modifier.size(size * 0.52f),
+        )
+    }
+}
+
+@Composable
+fun txTypeColor(type: String): Color {
+    val extras = LocalSffTokens.current
+    return when (type) {
+        TxType.INCOME.key -> extras.positive
+        TxType.EXPENSE.key -> extras.alert
+        TxType.SAVING.key -> extras.positive
+        TxType.DEBT_PAYMENT.key -> extras.warning
+        TxType.TRANSFER.key -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
 }
 
 @Composable
@@ -114,28 +242,54 @@ fun SectionHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
         )
         if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction) {
-                Text(actionLabel, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+            TextButton(onClick = onAction, shape = CircleShape) {
+                Text(
+                    actionLabel,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
 }
 
 @Composable
-fun EmptyHint(message: String, modifier: Modifier = Modifier) {
-    Box(
+fun EmptyHint(
+    message: String,
+    modifier: Modifier = Modifier,
+    @DrawableRes iconRes: Int? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 24.dp, horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
+            .padding(vertical = 26.dp, horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (iconRes != null) {
+            Image(
+                painter = painterResource(id = iconRes),
+                contentDescription = message,
+                modifier = Modifier.size(104.dp),
+            )
+        }
         Text(
             text = message,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            FilledTonalButton(onClick = onAction, shape = CircleShape) {
+                Text(actionLabel)
+            }
+        }
     }
 }

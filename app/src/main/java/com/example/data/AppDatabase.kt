@@ -92,6 +92,8 @@ interface FinanceDao {
     fun observeSavedCalculations(): Flow<List<SavedCalculationEntity>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCalculation(item: SavedCalculationEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCalculations(items: List<SavedCalculationEntity>)
     @Query("DELETE FROM saved_calculations WHERE id = :id")
     suspend fun deleteCalculation(id: String)
 
@@ -100,6 +102,8 @@ interface FinanceDao {
     fun observeInsightStatuses(): Flow<List<InsightStatusEntity>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertInsightStatus(item: InsightStatusEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInsightStatuses(items: List<InsightStatusEntity>)
 
     // Audit Logs
     @Query("SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 100")
@@ -139,6 +143,36 @@ interface FinanceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNetWorthSnapshots(items: List<NetWorthSnapshotEntity>)
 
+    // Custom Categories
+    @Query("SELECT * FROM custom_categories ORDER BY name ASC")
+    fun observeCustomCategories(): Flow<List<CustomCategoryEntity>>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomCategory(item: CustomCategoryEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomCategories(items: List<CustomCategoryEntity>)
+    @Query("DELETE FROM custom_categories WHERE id = :id")
+    suspend fun deleteCustomCategory(id: String)
+
+    // Split Groups & Expenses
+    @Query("SELECT * FROM split_groups ORDER BY createdAt DESC")
+    fun observeSplitGroups(): Flow<List<SplitGroupEntity>>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitGroup(item: SplitGroupEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitGroups(items: List<SplitGroupEntity>)
+    @Query("DELETE FROM split_groups WHERE id = :id")
+    suspend fun deleteSplitGroup(id: String)
+    @Query("SELECT * FROM split_expenses ORDER BY date DESC, createdAt DESC")
+    fun observeSplitExpenses(): Flow<List<SplitExpenseEntity>>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitExpense(item: SplitExpenseEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitExpenses(items: List<SplitExpenseEntity>)
+    @Query("DELETE FROM split_expenses WHERE id = :id")
+    suspend fun deleteSplitExpense(id: String)
+    @Query("DELETE FROM split_expenses WHERE groupId = :groupId")
+    suspend fun deleteSplitExpensesForGroup(groupId: String)
+
     // Wipe for reset/restore
     @Query("DELETE FROM family_members") suspend fun clearMembers()
     @Query("DELETE FROM savings_goals") suspend fun clearGoals()
@@ -151,6 +185,10 @@ interface FinanceDao {
     @Query("DELETE FROM insight_statuses") suspend fun clearInsights()
     @Query("DELETE FROM category_budgets") suspend fun clearCategoryBudgets()
     @Query("DELETE FROM net_worth_snapshots") suspend fun clearNetWorthSnapshots()
+    @Query("DELETE FROM custom_categories") suspend fun clearCustomCategories()
+    @Query("DELETE FROM split_groups") suspend fun clearSplitGroups()
+    @Query("DELETE FROM split_expenses") suspend fun clearSplitExpenses()
+    @Query("DELETE FROM audit_logs") suspend fun clearAuditLogs()
 }
 
 @Database(
@@ -170,9 +208,12 @@ interface FinanceDao {
         AppSettingsEntity::class,
         CategoryBudgetEntity::class,
         NetWorthSnapshotEntity::class,
+        CustomCategoryEntity::class,
+        SplitGroupEntity::class,
+        SplitExpenseEntity::class,
     ],
-    version = 2,
-    exportSchema = false,
+    version = 6,
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun financeDao(): FinanceDao
@@ -189,13 +230,44 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN themePalette TEXT NOT NULL DEFAULT 'neobank'")
+            }
+        }
+
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN fontScale REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `custom_categories` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `type` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `split_groups` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `kind` TEXT NOT NULL, `participantsCsv` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `split_expenses` (`id` TEXT NOT NULL, `groupId` TEXT NOT NULL, `title` TEXT NOT NULL, `amountPaise` INTEGER NOT NULL, `paidBy` TEXT NOT NULL, `splitMode` TEXT NOT NULL, `splitsSpec` TEXT NOT NULL, `participantsCsv` TEXT NOT NULL, `category` TEXT NOT NULL, `date` TEXT NOT NULL, `isSettlement` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+            }
+        }
+
+        private val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN showMarketsTab INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        private val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN onboardingCompleted INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN lastBackupAtMillis INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN backupFolderUri TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN autoBackupEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN lastClosedMonth TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "smart_family_finance.db",
-                ).addMigrations(MIGRATION_1_2).fallbackToDestructiveMigration(true).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
             }
         }
     }

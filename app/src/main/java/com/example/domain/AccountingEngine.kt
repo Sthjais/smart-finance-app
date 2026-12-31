@@ -312,5 +312,49 @@ object PeriodAnalytics {
             .map { b -> CategoryBudgetStatus(b.category, spentByCat[b.category] ?: 0L, b.monthlyLimitPaise) }
             .sortedByDescending { it.pctUsed }
     }
+
+    /**
+     * Projects end-of-month closing balance after unpaid bills due by end of the active month
+     * and unsynced recurring outflows (avoiding double-counting matching titles).
+     */
+    fun calculateCashflowForecast(
+        currentClosingPaise: Long,
+        billDeadlines: List<BillDeadline>,
+        recurringSchedules: List<RecurringSchedule>,
+        yearMonth: String,
+    ): CashflowForecast {
+        val monthEnd = runCatching { YearMonth.parse(yearMonth).atEndOfMonth().toString() }
+            .getOrDefault("$yearMonth-31")
+        val pendingBills = billDeadlines.filter { !it.isPaid && it.amountPaise > 0L && it.dueDate <= monthEnd }
+        val pendingBillsPaise = pendingBills.sumOf { it.amountPaise }
+        val billTitles = pendingBills.map { it.title.trim().lowercase() }.toSet()
+
+        val pendingRecurring = recurringSchedules.filter { r ->
+            r.type != TxType.INCOME.key &&
+                r.amountPaise > 0L &&
+                r.lastSyncedMonth != yearMonth &&
+                r.title.trim().lowercase() !in billTitles
+        }
+        val pendingRecurringPaise = pendingRecurring.sumOf { it.amountPaise }
+        val totalPending = pendingBillsPaise + pendingRecurringPaise
+
+        return CashflowForecast(
+            currentClosingPaise = currentClosingPaise,
+            pendingBillsPaise = pendingBillsPaise,
+            pendingRecurringPaise = pendingRecurringPaise,
+            pendingCount = pendingBills.size + pendingRecurring.size,
+            totalPendingOutflowPaise = totalPending,
+            projectedClosingPaise = currentClosingPaise - totalPending,
+        )
+    }
 }
+
+data class CashflowForecast(
+    val currentClosingPaise: Long,
+    val pendingBillsPaise: Long,
+    val pendingRecurringPaise: Long,
+    val pendingCount: Int,
+    val totalPendingOutflowPaise: Long,
+    val projectedClosingPaise: Long,
+)
 

@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -24,8 +26,7 @@ import com.example.ui.components.EmptyHint
 import com.example.ui.components.MemberAvatar
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
-import com.example.ui.theme.DebtAmber
-import com.example.ui.theme.IncomeGreen
+import com.example.ui.theme.LocalSffTokens
 import java.util.UUID
 
 @Composable
@@ -44,6 +45,7 @@ fun FamilyManagementScreen(
         if (uri != null) onImportSyncBundle(uri)
     }
 
+    val lang = state.settings.language
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -51,7 +53,7 @@ fun FamilyManagementScreen(
     ) {
         item {
             SffCard(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
-                Text("Multi-Device Conflict-Free Sync", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(AppStrings.tr("sync_title", lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
                     "Export a JSON bundle from Phone A and merge on Phone B. Exact duplicate records are automatically skipped via content fingerprint.",
                     style = MaterialTheme.typography.bodySmall,
@@ -74,11 +76,11 @@ fun FamilyManagementScreen(
 
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Household Members (${state.members.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("${AppStrings.tr("household_members", lang)} (${state.members.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 FilledTonalButton(onClick = { editing = null; showAdd = true }, modifier = Modifier.testTag("add_member_btn")) {
                     Icon(Icons.Default.PersonAdd, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Add")
+                    Text(AppStrings.tr("add", lang))
                 }
             }
         }
@@ -159,12 +161,15 @@ fun DebtManagerScreen(
     state: HouseholdState,
     onSaveLoan: (LoanRecord) -> Unit,
     onDeleteLoan: (String) -> Unit,
+    onPrepayLoan: (LoanRecord, Long) -> Unit = { _, _ -> },
 ) {
     val hide = state.settings.hideAmounts
+    val extras = LocalSffTokens.current
     var extraMonthlyText by remember { mutableStateOf("5000") }
     val extraPaise = Money.parseRupeesToPaise(extraMonthlyText)
     var showAdd by remember { mutableStateOf(false) }
     var scheduleLoan by remember { mutableStateOf<LoanRecord?>(null) }
+    var prepayLoanTarget by remember { mutableStateOf<LoanRecord?>(null) }
 
     val comparison = remember(state.loans, extraPaise) {
         Calculators.compareSnowballVsAvalanche(state.loans, extraPaise)
@@ -234,7 +239,7 @@ fun DebtManagerScreen(
                     ) {
                         Column {
                             Text("Estimated Interest Saved", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            MoneyText(oneExtraPlan.second, hide, color = IncomeGreen, fontSizeSp = 18f, fontWeight = FontWeight.Bold)
+                            MoneyText(oneExtraPlan.second, hide, color = extras.positive, fontSizeSp = 18f, fontWeight = FontWeight.Bold)
                         }
                         FilledTonalButton(
                             onClick = {
@@ -249,13 +254,25 @@ fun DebtManagerScreen(
             }
 
             item {
+                val lang = state.settings.language
                 SffCard {
-                    Text("Snowball vs Avalanche Simulator", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(AppStrings.tr("snowball_vs_avalanche", lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (lang == "hi") "अतिरिक्त मासिक भुगतान" else "Extra Monthly Repayment", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Money.formatINR(extraPaise, hide), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = (extraPaise / 100L).toFloat().coerceIn(0f, 25000f),
+                        onValueChange = { extraMonthlyText = "%.0f".format(it) },
+                        valueRange = 0f..25000f,
+                        steps = 49,
+                        modifier = Modifier.testTag("debt_extra_emi_slider"),
+                    )
                     OutlinedTextField(
                         value = extraMonthlyText,
                         onValueChange = { extraMonthlyText = it },
-                        label = { Text("Extra Monthly Repayment ₹") },
+                        label = { Text(if (lang == "hi") "अतिरिक्त मासिक राशि ₹" else "Extra Monthly Repayment ₹") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -269,7 +286,7 @@ fun DebtManagerScreen(
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("Avalanche", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${comparison.avalancheMonths} mo", fontWeight = FontWeight.Bold, color = IncomeGreen)
+                            Text("${comparison.avalancheMonths} mo", fontWeight = FontWeight.Bold, color = extras.positive)
                             Text("Int: ${Money.formatINRCompact(comparison.avalancheInterestPaise, hide)}", style = MaterialTheme.typography.labelSmall)
                         }
                     }
@@ -277,14 +294,19 @@ fun DebtManagerScreen(
                     Text(
                         "Recommended: ${comparison.recommended} — saves ${Money.formatINR(comparison.savedInterestPaise, hide)} interest.",
                         style = MaterialTheme.typography.labelMedium,
-                        color = IncomeGreen,
+                        color = extras.positive,
                     )
                 }
             }
         }
 
         if (state.loans.isEmpty()) {
-            item { EmptyHint("Debt-free! Tap + Loan if you wish to track an EMI.") }
+            item {
+                EmptyHint(
+                    message = "Debt-free! Tap + Loan if you wish to track an EMI.",
+                    iconRes = com.example.R.drawable.ic_empty_loans,
+                )
+            }
         } else {
             items(state.loans, key = { it.id }) { loan ->
                 SffCard {
@@ -301,14 +323,26 @@ fun DebtManagerScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column {
                             Text("Balance", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            MoneyText(loan.remainingPaise, hide, color = DebtAmber, fontSizeSp = 16f, fontWeight = FontWeight.Bold)
+                            MoneyText(loan.remainingPaise, hide, color = extras.warning, fontSizeSp = 16f, fontWeight = FontWeight.Bold)
                         }
                         Column {
                             Text("EMI / mo", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             MoneyText(loan.emiPaise, hide, fontSizeSp = 14f)
                         }
-                        TextButton(onClick = { scheduleLoan = loan }) {
-                            Text("Schedule")
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { scheduleLoan = loan }) {
+                                Text("Schedule")
+                            }
+                            if (loan.remainingPaise > 0L) {
+                                FilledTonalButton(
+                                    onClick = { prepayLoanTarget = loan },
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("prepay_loan_btn_${loan.id}"),
+                                ) {
+                                    Text("Prepay", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
@@ -365,14 +399,85 @@ fun DebtManagerScreen(
                     items(rows) { r ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("M${r.month}", style = MaterialTheme.typography.labelSmall)
-                            Text("P: ${Money.formatINRCompact(r.principalPaise, hide)}", style = MaterialTheme.typography.labelSmall, color = IncomeGreen)
-                            Text("I: ${Money.formatINRCompact(r.interestPaise, hide)}", style = MaterialTheme.typography.labelSmall, color = DebtAmber)
+                            Text("P: ${Money.formatINRCompact(r.principalPaise, hide)}", style = MaterialTheme.typography.labelSmall, color = extras.positive)
+                            Text("I: ${Money.formatINRCompact(r.interestPaise, hide)}", style = MaterialTheme.typography.labelSmall, color = extras.warning)
                             Text("Bal: ${Money.formatINRCompact(r.balancePaise, hide)}", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
             },
             confirmButton = { TextButton(onClick = { scheduleLoan = null }) { Text("Close") } },
+        )
+    }
+
+    prepayLoanTarget?.let { loan ->
+        var amountText by remember(loan.id) { mutableStateOf("") }
+        val prepayPaise = Money.parseRupeesToPaise(amountText)
+        val impact = remember(loan, prepayPaise) {
+            Calculators.calculateLumpSumPrepaymentImpact(loan, prepayPaise)
+        }
+        AlertDialog(
+            onDismissRequest = { prepayLoanTarget = null },
+            title = { Text("Prepay ${loan.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Current Balance: ${Money.formatINR(loan.remainingPaise, hide)} • ${loan.tenureMonthsRemaining} EMIs left",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { amountText = it },
+                        label = { Text("Lump-Sum Prepayment ₹") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("prepay_amount_input"),
+                    )
+                    if (prepayPaise > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = extras.positive.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    if (impact.newBalancePaise == 0L) "Loan will be FULLY PAID OFF!"
+                                    else "New Balance: ${Money.formatINR(impact.newBalancePaise, hide)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = extras.positive,
+                                )
+                                Text(
+                                    "Saves ${impact.monthsSaved} months & ${Money.formatINR(impact.interestSavedPaise, hide)} interest",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extras.positive,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        "Automatically logs an Extra Loan Repayment entry in your Ledger.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = prepayPaise > 0L,
+                    onClick = {
+                        onPrepayLoan(loan, prepayPaise)
+                        prepayLoanTarget = null
+                    },
+                    modifier = Modifier.testTag("confirm_prepay_btn"),
+                ) {
+                    Text("Log Prepayment")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { prepayLoanTarget = null }) { Text("Cancel") }
+            },
         )
     }
 }

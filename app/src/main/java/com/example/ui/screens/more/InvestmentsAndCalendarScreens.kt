@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -22,8 +23,7 @@ import com.example.service.MfSearchHit
 import com.example.ui.components.EmptyHint
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
-import com.example.ui.theme.ExpenseRose
-import com.example.ui.theme.IncomeGreen
+import com.example.ui.theme.LocalSffTokens
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.util.UUID
@@ -35,6 +35,7 @@ fun InvestmentsScreen(
     onDeleteInvestment: (String) -> Unit,
 ) {
     val hide = state.settings.hideAmounts
+    val extras = LocalSffTokens.current
     val membersById = remember(state.members) { state.members.associateBy { it.id } }
     var showAdd by remember { mutableStateOf(false) }
 
@@ -56,7 +57,7 @@ fun InvestmentsScreen(
                         Text(
                             "P&L: ${if (totalPnl >= 0) "+" else ""}${Money.formatINR(totalPnl, hide)}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (totalPnl >= 0) IncomeGreen else ExpenseRose,
+                            color = if (totalPnl >= 0) extras.positive else extras.alert,
                         )
                     }
                     FilledTonalButton(onClick = { showAdd = true }, modifier = Modifier.testTag("add_investment_btn")) {
@@ -91,7 +92,7 @@ fun InvestmentsScreen(
                             Text(
                                 "${if (pnl >= 0) "+" else ""}${Money.formatINRCompact(pnl, hide)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (pnl >= 0) IncomeGreen else ExpenseRose,
+                                color = if (pnl >= 0) extras.positive else extras.alert,
                             )
                         }
                         IconButton(onClick = { onDeleteInvestment(inv.id) }) {
@@ -216,9 +217,15 @@ fun CalendarScreen(
     onSaveBill: (BillDeadline) -> Unit,
     onMarkPaid: (BillDeadline) -> Unit,
     onDeleteBill: (String) -> Unit,
+    onAddSubscriptionBill: (DetectedSubscription) -> Unit = {},
 ) {
     val hide = state.settings.hideAmounts
+    val extras = LocalSffTokens.current
     var showAdd by remember { mutableStateOf(false) }
+    val subScan = remember(state.transactions) { SubscriptionDetector.scan(state.transactions) }
+    val billTitlesLower = remember(state.billDeadlines) {
+        state.billDeadlines.map { it.title.trim().lowercase() }.toSet()
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -245,7 +252,7 @@ fun CalendarScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (bill.paidDate != null) {
-                            Text("Last paid: ${bill.paidDate}", style = MaterialTheme.typography.labelSmall, color = IncomeGreen)
+                            Text("Last paid: ${bill.paidDate}", style = MaterialTheme.typography.labelSmall, color = extras.positive)
                         }
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -260,6 +267,63 @@ fun CalendarScreen(
                             }
                             IconButton(onClick = { onDeleteBill(bill.id) }) {
                                 Icon(Icons.Default.DeleteOutline, "Delete bill", Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (subScan.subscriptions.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Detected Subscriptions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    MoneyText(subScan.totalMonthlyBurnPaise, hide, color = MaterialTheme.colorScheme.primary, fontSizeSp = 13.5f, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    "Auto-detected from your recurring expenses${if (subScan.hikeCount > 0) " • ${subScan.hikeCount} price hike${if (subScan.hikeCount == 1) "" else "s"} flagged" else ""}.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (subScan.hikeCount > 0) extras.alert else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            items(subScan.subscriptions, key = { "sub_${it.key}" }) { sub ->
+                val alreadyTracked = sub.title.trim().lowercase() in billTitlesLower
+                SffCard(
+                    containerColor = if (sub.isPriceHike) extras.alert.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(sub.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                if (sub.isPriceHike) {
+                                    Surface(shape = CircleShape, color = extras.alert.copy(alpha = 0.16f)) {
+                                        Text(
+                                            "+${String.format(java.util.Locale.US, "%.0f", sub.priceHikePct)}% hike",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = extras.alert,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                "${sub.category} • ${sub.monthsSeen} mo seen • Last ${sub.latestDate}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            MoneyText(sub.latestAmountPaise, hide, fontSizeSp = 14f, fontWeight = FontWeight.Bold)
+                            if (alreadyTracked) {
+                                Text("Tracked", style = MaterialTheme.typography.labelSmall, color = extras.positive, fontWeight = FontWeight.SemiBold)
+                            } else {
+                                TextButton(
+                                    onClick = { onAddSubscriptionBill(sub) },
+                                    modifier = Modifier.testTag("track_sub_${sub.key.hashCode()}"),
+                                ) {
+                                    Text("Track Bill")
+                                }
                             }
                         }
                     }

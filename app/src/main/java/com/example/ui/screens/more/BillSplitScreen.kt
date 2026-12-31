@@ -1,0 +1,615 @@
+package com.example.ui.screens.more
+
+import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.domain.*
+import com.example.ui.components.CategoryIconBadge
+import com.example.ui.components.EmptyHint
+import com.example.ui.components.MoneyText
+import com.example.ui.components.SffCard
+import com.example.ui.theme.LocalSffTokens
+import java.time.LocalDate
+import java.util.UUID
+import kotlin.math.abs
+
+@Composable
+fun BillSplitScreen(
+    state: HouseholdState,
+    onSaveGroup: (SplitGroup) -> Unit,
+    onDeleteGroup: (String) -> Unit,
+    onSaveExpense: (SplitExpense) -> Unit,
+    onDeleteExpense: (String) -> Unit,
+    onPostShareToLedger: (TxRecord) -> Unit,
+) {
+    val lang = state.settings.language
+    val hide = state.settings.hideAmounts
+    val extras = LocalSffTokens.current
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+
+    var selectedGroupId by remember(state.splitGroups) {
+        mutableStateOf(state.splitGroups.firstOrNull()?.id)
+    }
+    var showNewGroup by remember { mutableStateOf(false) }
+    var showAddExpense by remember { mutableStateOf(false) }
+
+    val activeGroup = remember(state.splitGroups, selectedGroupId) {
+        state.splitGroups.firstOrNull { it.id == selectedGroupId } ?: state.splitGroups.firstOrNull()
+    }
+    val groupExpenses = remember(state.splitExpenses, activeGroup) {
+        if (activeGroup == null) emptyList()
+        else state.splitExpenses.filter { it.groupId == activeGroup.id }.sortedByDescending { it.date }
+    }
+    val summary = remember(activeGroup, groupExpenses) {
+        activeGroup?.let { SplitEngine.summarizeGroup(it, groupExpenses) }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Header actions & group switcher
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    AppStrings.tr("bill_split", lang),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                FilledTonalButton(
+                    onClick = { showNewGroup = true },
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("split_new_group_btn"),
+                ) {
+                    Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(AppStrings.tr("add_group", lang))
+                }
+            }
+        }
+
+        if (state.splitGroups.isEmpty()) {
+            item {
+                SffCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Groups,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Text(
+                            if (lang == "hi") "कोई स्प्लिट ग्रुप या टूर नहीं है" else "Split Family Bills or Group Tours",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (lang == "hi") "गोवा टूर, दोस्तों का डिनर, या परिवार के साझा खर्च जोड़ें — ऐप अपने-आप बताएगा कि किसे किसे कितना देना है।"
+                            else "Create a Family Split or a Trip/Tour group (e.g. Goa Trip). Track who paid and automatically calculate the fewest settlements.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = { showNewGroup = true },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("split_create_first_group_btn"),
+                        ) {
+                            Text(if (lang == "hi") "पहला ग्रुप बनाएं" else "Create First Group")
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(64.dp)) }
+            return@LazyColumn
+        }
+
+        // Group selector chips
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.splitGroups, key = { it.id }) { g ->
+                    val isSel = activeGroup?.id == g.id
+                    val icon = when (g.kind) {
+                        "tour" -> Icons.Default.Flight
+                        "family" -> Icons.Default.Home
+                        "roommates" -> Icons.Default.Apartment
+                        else -> Icons.Default.Celebration
+                    }
+                    FilterChip(
+                        selected = isSel,
+                        onClick = { selectedGroupId = g.id },
+                        shape = CircleShape,
+                        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(g.name, fontWeight = FontWeight.SemiBold) },
+                        modifier = Modifier.testTag("split_group_chip_${g.id}"),
+                    )
+                }
+            }
+        }
+
+        if (activeGroup != null && summary != null) {
+            // Hero Summary Card
+            item {
+                val heroBrush = Brush.linearGradient(listOf(extras.heroStart, extras.heroMid, extras.heroEnd))
+                Surface(
+                    shape = RoundedCornerShape(extras.cardCornerRadius),
+                    modifier = Modifier.fillMaxWidth().testTag("split_hero_card"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(heroBrush)
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    activeGroup.name.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extras.heroSubText,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "${activeGroup.participants.size} ${if (lang == "hi") "सदस्य" else "members"} • ${activeGroup.kind.replaceFirstChar { it.uppercase() }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = extras.heroSubText,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val text = SplitEngine.buildShareSummaryText(activeGroup, summary, hide)
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                        type = "text/plain"
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, AppStrings.tr("share_summary", lang)))
+                                },
+                                modifier = Modifier.testTag("split_share_btn"),
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = AppStrings.tr("share_summary", lang), tint = extras.heroText)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Column {
+                                Text(if (lang == "hi") "कुल ग्रुप खर्च" else "Total Group Spend", style = MaterialTheme.typography.labelSmall, color = extras.heroSubText)
+                                MoneyText(summary.totalSpendPaise, hide, color = extras.heroText, fontSizeSp = 28f, fontWeight = FontWeight.Bold)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(if (lang == "hi") "प्रति व्यक्ति औसत" else "Avg / Person", style = MaterialTheme.typography.labelSmall, color = extras.heroSubText)
+                                MoneyText(summary.perPersonAvgPaise, hide, color = extras.heroText, fontSizeSp = 17f, fontWeight = FontWeight.SemiBold, compact = true)
+                            }
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { showAddExpense = true },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = extras.heroText, contentColor = extras.heroStart),
+                                modifier = Modifier.weight(1f).testTag("split_add_expense_btn"),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (lang == "hi") "बिल जोड़ें" else "Add Bill", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val firstP = activeGroup.participants.firstOrNull().orEmpty()
+                                    val share = summary.shareByPerson[firstP] ?: summary.perPersonAvgPaise
+                                    if (share > 0L) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onPostShareToLedger(
+                                            TxRecord(
+                                                id = "split_tx_${UUID.randomUUID().toString().take(8)}",
+                                                date = LocalDate.now().toString(),
+                                                type = TxType.EXPENSE.key,
+                                                amountPaise = share,
+                                                category = if (activeGroup.kind == "tour") "Travel" else "Dining & Food",
+                                                description = "${activeGroup.name} (My Share)",
+                                                memberId = state.members.firstOrNull()?.id.orEmpty(),
+                                                paymentMethod = "UPI",
+                                                tags = activeGroup.name.replace(" ", ""),
+                                            )
+                                        )
+                                    }
+                                },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = extras.heroText),
+                                modifier = Modifier.weight(1f).testTag("split_post_ledger_btn"),
+                            ) {
+                                Text(if (lang == "hi") "खाते में जोड़ें" else "Log My Share", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Minimal Settlements Card ("Who Pays Whom")
+            item {
+                SffCard(modifier = Modifier.testTag("split_settlements_card")) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (lang == "hi") "सबसे आसान हिसाब चुकौती" else "Who Pays Whom",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        TextButton(onClick = { onDeleteGroup(activeGroup.id) }) {
+                            Text(if (lang == "hi") "ग्रुप हटाएं" else "Delete", color = extras.alert)
+                        }
+                    }
+
+                    if (summary.settlements.isEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        ) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = extras.positive)
+                            Text(
+                                if (lang == "hi") "सबका हिसाब बराबर है!" else "Everyone is all settled up!",
+                                color = extras.positive,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    } else {
+                        summary.settlements.forEachIndexed { idx, s ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${s.from}  →  ${s.to}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        if (lang == "hi") "${s.from} को ${s.to} को देना है" else "${s.from} pays ${s.to}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                MoneyText(s.amountPaise, hide, color = extras.alert, fontSizeSp = 15f, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(8.dp))
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onSaveExpense(
+                                            SplitExpense(
+                                                id = "set_${UUID.randomUUID().toString().take(8)}",
+                                                groupId = activeGroup.id,
+                                                title = "Settled: ${s.from} → ${s.to}",
+                                                amountPaise = s.amountPaise,
+                                                paidBy = s.from,
+                                                splitMode = "equal",
+                                                participantsCsv = s.to,
+                                                category = "Internal Transfer",
+                                                date = LocalDate.now().toString(),
+                                                isSettlement = true,
+                                            )
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.testTag("settle_btn_$idx"),
+                                ) {
+                                    Text(AppStrings.tr("settle_up", lang), maxLines = 1)
+                                }
+                            }
+                            if (idx < summary.settlements.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                    }
+
+                    // Per-person Net Balances
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (lang == "hi") "सदस्य वार बैलेंस" else "Member Balances",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    summary.netBalanceByPerson.forEach { (person, net) ->
+                        val color = when {
+                            net > 1L -> extras.positive
+                            net < -1L -> extras.alert
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text(person, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Paid ${Money.formatINRCompact(summary.paidByPerson[person] ?: 0L, hide)} • Share ${Money.formatINRCompact(summary.shareByPerson[person] ?: 0L, hide)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                when {
+                                    hide -> Money.MASKED
+                                    net > 1L -> "+${Money.formatINRCompact(net, false)}"
+                                    net < -1L -> "-${Money.formatINRCompact(abs(net), false)}"
+                                    else -> "₹0"
+                                },
+                                color = color,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Group Expenses List
+            item {
+                Text(
+                    if (lang == "hi") "ग्रुप खर्च (${groupExpenses.size})" else "Group Expenses (${groupExpenses.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (groupExpenses.isEmpty()) {
+                item {
+                    EmptyHint(
+                        message = if (lang == "hi") "पहला खर्च जोड़ने के लिए 'बिल जोड़ें' दबाएं।" else "Tap 'Add Bill' to record the first shared expense.",
+                        iconRes = com.example.R.drawable.ic_empty_splits,
+                    )
+                }
+            } else {
+                items(groupExpenses, key = { it.id }) { exp ->
+                    SffCard(contentPadding = 14.dp) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            CategoryIconBadge(if (exp.isSettlement) "Internal Transfer" else exp.category, size = 38.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(exp.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    if (exp.isSettlement) "${exp.date} • Settlement"
+                                    else "${exp.date} • Paid by ${exp.paidBy} • ${exp.splitMode.replaceFirstChar { it.uppercase() }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            MoneyText(
+                                exp.amountPaise,
+                                hide,
+                                color = if (exp.isSettlement) extras.positive else MaterialTheme.colorScheme.onSurface,
+                                fontSizeSp = 15f,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            IconButton(onClick = { onDeleteExpense(exp.id) }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(72.dp)) }
+    }
+
+    // Create New Group Dialog
+    if (showNewGroup) {
+        var name by remember { mutableStateOf("") }
+        var kind by remember { mutableStateOf("tour") }
+        var participantsText by remember {
+            mutableStateOf(state.members.joinToString(", ") { it.name.substringBefore(" ") })
+        }
+        AlertDialog(
+            onDismissRequest = { showNewGroup = false },
+            title = { Text(if (lang == "hi") "नया बिल स्प्लिट ग्रुप / टूर" else "New Split Group / Tour") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(if (lang == "hi") "नाम (जैसे: गोवा टूर 2026)" else "Name (e.g. Goa Trip 2026)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("split_group_name_input"),
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("tour" to "Tour/Trip", "family" to "Family", "roommates" to "Flat", "event" to "Event")) { (k, lbl) ->
+                            FilterChip(
+                                selected = kind == k,
+                                onClick = {
+                                    kind = k
+                                    if (k == "family") {
+                                        participantsText = state.members.joinToString(", ") { it.name.substringBefore(" ") }
+                                    }
+                                },
+                                label = { Text(lbl) },
+                                shape = CircleShape,
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = participantsText,
+                        onValueChange = { participantsText = it },
+                        label = { Text(if (lang == "hi") "सदस्य (कॉमा से अलग लिखें)" else "Members (comma separated)") },
+                        placeholder = { Text("Rahul, Priya, Aman, Neha") },
+                        modifier = Modifier.fillMaxWidth().testTag("split_group_members_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = name.trim().isNotBlank() && participantsText.split(",").count { it.trim().isNotBlank() } >= 2,
+                    onClick = {
+                        val g = SplitGroup(
+                            id = "sg_${UUID.randomUUID().toString().take(8)}",
+                            name = name.trim(),
+                            kind = kind,
+                            participantsCsv = participantsText.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", "),
+                        )
+                        onSaveGroup(g)
+                        selectedGroupId = g.id
+                        showNewGroup = false
+                    },
+                    modifier = Modifier.testTag("split_save_group_btn"),
+                ) { Text(AppStrings.tr("save", lang)) }
+            },
+            dismissButton = { TextButton(onClick = { showNewGroup = false }) { Text(AppStrings.tr("cancel", lang)) } },
+        )
+    }
+
+    // Add Split Expense Dialog
+    if (showAddExpense && activeGroup != null) {
+        val allParticipants = activeGroup.participants
+        var title by remember { mutableStateOf("") }
+        var amountText by remember { mutableStateOf("") }
+        var paidBy by remember { mutableStateOf(allParticipants.firstOrNull().orEmpty()) }
+        var splitMode by remember { mutableStateOf("equal") } // equal | custom | percent
+        var category by remember { mutableStateOf(if (activeGroup.kind == "tour") "Travel" else "Dining & Food") }
+        var includedSet by remember { mutableStateOf(allParticipants.toSet()) }
+        val customValues = remember { mutableStateMapOf<String, String>() }
+
+        AlertDialog(
+            onDismissRequest = { showAddExpense = false },
+            title = { Text(if (lang == "hi") "साझा बिल जोड़ें" else "Add Shared Expense") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(title, { title = it }, label = { Text(if (lang == "hi") "विवरण (जैसे: होटल बुकिंग)" else "Title (e.g. Hotel Booking)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("split_exp_title_input"))
+                    OutlinedTextField(amountText, { amountText = it }, label = { Text("Amount (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth().testTag("split_exp_amount_input"))
+
+                    Text(if (lang == "hi") "किसने भुगतान किया?" else "Paid By", style = MaterialTheme.typography.labelSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(allParticipants) { p ->
+                            FilterChip(selected = paidBy == p, onClick = { paidBy = p }, label = { Text(p) }, shape = CircleShape)
+                        }
+                    }
+
+                    Text(if (lang == "hi") "विभाजन प्रकार" else "Split Mode", style = MaterialTheme.typography.labelSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("equal" to "Equal", "custom" to "Custom ₹", "percent" to "Percent %")) { (k, lbl) ->
+                            FilterChip(selected = splitMode == k, onClick = { splitMode = k }, label = { Text(lbl) }, shape = CircleShape)
+                        }
+                    }
+
+                    Text(if (lang == "hi") "कौन शामिल है?" else "Split Between", style = MaterialTheme.typography.labelSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(allParticipants) { p ->
+                            val on = p in includedSet
+                            FilterChip(
+                                selected = on,
+                                onClick = {
+                                    includedSet = if (on && includedSet.size > 1) includedSet - p else includedSet + p
+                                },
+                                label = { Text(p) },
+                                shape = CircleShape,
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = splitMode != "equal") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            includedSet.forEach { p ->
+                                OutlinedTextField(
+                                    value = customValues[p] ?: "",
+                                    onValueChange = { customValues[p] = it },
+                                    label = { Text("$p (${if (splitMode == "percent") "%" else "₹"})") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+
+                    Text(if (lang == "hi") "श्रेणी" else "Category", style = MaterialTheme.typography.labelSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("Travel", "Dining & Food", "Groceries", "Transport & Fuel", "Entertainment", "Other")) { c ->
+                            FilterChip(selected = category == c, onClick = { category = c }, label = { Text(AppStrings.categoryLabel(c, lang)) }, shape = CircleShape)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                val paise = Money.parseRupeesToPaise(amountText)
+                Button(
+                    enabled = title.trim().isNotBlank() && paise > 0L && includedSet.isNotEmpty(),
+                    onClick = {
+                        val spec = if (splitMode == "equal") "" else {
+                            SplitEngine.formatSplitsSpec(
+                                includedSet.associateWith { p -> customValues[p]?.toDoubleOrNull() ?: 0.0 }
+                            )
+                        }
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSaveExpense(
+                            SplitExpense(
+                                id = "se_${UUID.randomUUID().toString().take(8)}",
+                                groupId = activeGroup.id,
+                                title = title.trim(),
+                                amountPaise = paise,
+                                paidBy = paidBy.ifBlank { allParticipants.first() },
+                                splitMode = splitMode,
+                                splitsSpec = spec,
+                                participantsCsv = includedSet.joinToString(", "),
+                                category = category,
+                                date = LocalDate.now().toString(),
+                            )
+                        )
+                        showAddExpense = false
+                    },
+                    modifier = Modifier.testTag("split_save_expense_btn"),
+                ) { Text(AppStrings.tr("save", lang)) }
+            },
+            dismissButton = { TextButton(onClick = { showAddExpense = false }) { Text(AppStrings.tr("cancel", lang)) } },
+        )
+    }
+}

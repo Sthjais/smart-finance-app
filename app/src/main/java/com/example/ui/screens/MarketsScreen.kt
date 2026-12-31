@@ -31,6 +31,7 @@ fun MarketsScreen(
 ) {
     val lang = state.settings.language
     val hide = state.settings.hideAmounts
+    val extras = LocalSffTokens.current
     val ov = state.marketOverview
     val investedHoldings = remember(state.investments) { state.investments.filter { it.investedPaise > 0L || it.units > 0.0 } }
     val syncedStr = remember(ov.fetchedAt) {
@@ -47,7 +48,7 @@ fun MarketsScreen(
             SffCard(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Live INR Spot & Portfolio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(AppStrings.tr("live_spot", lang), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text("${AppStrings.tr("last_synced", lang)}: $syncedStr", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Button(
@@ -61,19 +62,19 @@ fun MarketsScreen(
                             Icon(Icons.Default.Refresh, null, Modifier.size(16.dp))
                         }
                         Spacer(Modifier.width(4.dp))
-                        Text("Refresh")
+                        Text(AppStrings.tr("refresh", lang))
                     }
                 }
                 if (ov.errorNote.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    Text(ov.errorNote, style = MaterialTheme.typography.labelSmall, color = DebtAmber)
+                    Text(ov.errorNote, style = MaterialTheme.typography.labelSmall, color = extras.warning)
                 }
             }
         }
 
         // Precious Metals in INR
         item {
-            Text("Precious Metals (INR)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(AppStrings.tr("precious_metals", lang), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
         item {
             SffCard {
@@ -87,7 +88,7 @@ fun MarketsScreen(
 
         // Indices & FX
         item {
-            Text("Indices & FX", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(AppStrings.tr("indices_fx", lang), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -104,7 +105,7 @@ fun MarketsScreen(
 
         // ONLY Invested Holdings
         item {
-            Text("Your Invested Holdings (${investedHoldings.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("${AppStrings.tr("your_holdings", lang)} (${investedHoldings.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
         if (investedHoldings.isEmpty()) {
             item { EmptyHint("Add investments under More → Investment Tracker to monitor them here.") }
@@ -131,7 +132,7 @@ fun MarketsScreen(
                             Text(
                                 "${if (pnl >= 0) "+" else ""}${Money.formatINRCompact(pnl, hide)} (${"%.1f".format(pnlPct)}%)",
                                 style = TabularMoneyStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                                color = if (pnl >= 0) IncomeGreen else ExpenseRose,
+                                color = if (pnl >= 0) extras.positive else extras.alert,
                             )
                         }
                     }
@@ -167,6 +168,7 @@ private fun MetalRow(name: String, u1: String, p1: Long, u2: String, p2: Long, a
 
 @Composable
 private fun IndexCard(label: String, value: Double, pct: Double, modifier: Modifier = Modifier) {
+    val extras = LocalSffTokens.current
     SffCard(modifier = modifier, contentPadding = 12.dp) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
@@ -174,7 +176,7 @@ private fun IndexCard(label: String, value: Double, pct: Double, modifier: Modif
         Text(
             "${if (pct >= 0) "+" else ""}${"%.2f".format(pct)}%",
             style = MaterialTheme.typography.labelSmall,
-            color = if (pct >= 0) IncomeGreen else ExpenseRose,
+            color = if (pct >= 0) extras.positive else extras.alert,
         )
     }
 }

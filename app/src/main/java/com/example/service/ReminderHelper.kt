@@ -55,4 +55,53 @@ object ReminderHelper {
             .build()
         nm.notify(NOTIF_ID, notif)
     }
+
+    /**
+     * Posts at most one 80% warning and one 100% overspent alert per category per month.
+     * Respects Android 13+ POST_NOTIFICATIONS runtime permission safely.
+     */
+    fun postBudgetAlertIfNeeded(
+        context: Context,
+        category: String,
+        yearMonth: String,
+        pctUsed: Int,
+        isOverBudget: Boolean,
+        isHindi: Boolean = false,
+    ): Boolean {
+        val level = when {
+            isOverBudget || pctUsed >= 100 -> 100
+            pctUsed >= 80 -> 80
+            else -> return false
+        }
+        val prefs = context.getSharedPreferences("sff_budget_alerts", Context.MODE_PRIVATE)
+        val key = "$yearMonth|${category.lowercase()}|$level"
+        if (prefs.getBoolean(key, false)) return false
+        prefs.edit().putBoolean(key, true).apply()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+        ensureChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        val title = if (isHindi) {
+            if (level >= 100) "बजट सीमा पार: $category" else "बजट चेतावनी ($pctUsed%): $category"
+        } else {
+            if (level >= 100) "Budget Exceeded: $category" else "Budget Warning ($pctUsed%): $category"
+        }
+        val body = if (isHindi) {
+            if (level >= 100) "इस महीने $category का बजट पार हो गया है।" else "$category का $pctUsed% बजट उपयोग हो चुका है।"
+        } else {
+            if (level >= 100) "You have crossed your monthly cap for $category." else "You have used $pctUsed% of your monthly $category cap."
+        }
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(NOTIF_ID + 10 + (key.hashCode() and 0xFF), notif)
+        return true
+    }
 }

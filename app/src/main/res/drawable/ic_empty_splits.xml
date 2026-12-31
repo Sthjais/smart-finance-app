@@ -1,0 +1,41 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <!-- Soft pastel circular backdrop -->
+    <path
+        android:fillColor="#EDE9FE"
+        android:pathData="M60,10 A50,50 0 1,0 60,110 A50,50 0 1,0 60,10 Z" />
+    <!-- Left coin/person badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#7C3AED"
+        android:strokeWidth="2.5"
+        android:pathData="M42,34 A12,12 0 1,0 42,58 A12,12 0 1,0 42,34 Z" />
+    <path
+        android:fillColor="#DDD6FE"
+        android:strokeColor="#7C3AED"
+        android:strokeWidth="2.5"
+        android:pathData="M24,82 C24,68 32,62 42,62 C52,62 60,68 60,82 Z" />
+    <!-- Right coin/person badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#2563EB"
+        android:strokeWidth="2.5"
+        android:pathData="M78,34 A12,12 0 1,0 78,58 A12,12 0 1,0 78,34 Z" />
+    <path
+        android:fillColor="#BFDBFE"
+        android:strokeColor="#2563EB"
+        android:strokeWidth="2.5"
+        android:pathData="M60,82 C60,68 68,62 78,62 C88,62 96,68 96,82 Z" />
+    <!-- Center split pill -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M60,68 A12,12 0 1,0 60,92 A12,12 0 1,0 60,68 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M54,80 L66,80 M60,74 L60,86" />
+</vector>

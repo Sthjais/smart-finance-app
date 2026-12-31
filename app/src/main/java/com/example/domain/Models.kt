@@ -42,7 +42,7 @@ data class TxRecord(
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
     val fingerprint: String
-        get() = "$date|$type|$amountPaise|${category.lowercase().trim()}|${description.lowercase().trim()}|$memberId"
+        get() = "$date|$type|$amountPaise|${category.lowercase().trim()}|${description.lowercase().trim()}|$memberId|${paymentMethod.lowercase().trim()}|${tags.lowercase().trim()}"
 }
 
 data class SavingsGoal(
@@ -164,8 +164,10 @@ data class CachedMarketOverview(
 
 data class AppSettings(
     val darkMode: Boolean = false,
-    val useSystemTheme: Boolean = true,
+    val useSystemTheme: Boolean = false,
+    val themePalette: String = "neobank", // neobank | dark_fintech | pastel | royal_indigo | emerald_forest | sunset_terracotta | ocean_teal
     val language: String = "en", // en | hi
+    val fontScale: Float = 1.0f, // 0.88f..1.30f
     val hideAmounts: Boolean = false,
     val activeStrategyId: String = "s01_50_30_20",
     val planningIncomeOverridePaise: Long = 0L,
@@ -177,8 +179,14 @@ data class AppSettings(
     val eveningReminderEnabled: Boolean = true,
     val eveningReminderTime: String = "20:00",
     val selectedMemberId: String? = null, // null = Combined Family
+    val showMarketsTab: Boolean = false,
     val lastSyncedMonthBanner: String = "",
     val hasSeededSampleData: Boolean = false,
+    val onboardingCompleted: Boolean = false,
+    val lastBackupAtMillis: Long = 0L,
+    val backupFolderUri: String = "",
+    val autoBackupEnabled: Boolean = false,
+    val lastClosedMonth: String = "",
 )
 
 data class CategoryBudget(
@@ -191,6 +199,38 @@ data class NetWorthSnapshot(
     val netWorthPaise: Long,
     val assetsPaise: Long,
     val debtPaise: Long,
+)
+
+data class CustomCategory(
+    val id: String,
+    val name: String,
+    val type: String, // expense | income | saving | debt_payment
+)
+
+data class SplitGroup(
+    val id: String,
+    val name: String,
+    val kind: String = "tour", // family | tour | roommates | event
+    val participantsCsv: String, // comma-separated display names
+    val createdAt: Long = System.currentTimeMillis(),
+) {
+    val participants: List<String>
+        get() = participantsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
+}
+
+data class SplitExpense(
+    val id: String,
+    val groupId: String,
+    val title: String,
+    val amountPaise: Long,
+    val paidBy: String,
+    val splitMode: String = "equal", // equal | custom | percent
+    val splitsSpec: String = "", // csv of "Name:value" (paise for custom, pct*100 or raw pct for percent)
+    val participantsCsv: String = "", // participants included in this expense (empty = all)
+    val category: String = "Travel",
+    val date: String,
+    val isSettlement: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
 )
 
 data class HouseholdState(
@@ -207,6 +247,9 @@ data class HouseholdState(
     val auditLogs: List<AuditLogEntry> = emptyList(),
     val categoryBudgets: List<CategoryBudget> = emptyList(),
     val netWorthSnapshots: List<NetWorthSnapshot> = emptyList(),
+    val customCategories: List<CustomCategory> = emptyList(),
+    val splitGroups: List<SplitGroup> = emptyList(),
+    val splitExpenses: List<SplitExpense> = emptyList(),
     val marketOverview: CachedMarketOverview = CachedMarketOverview(),
     val settings: AppSettings = AppSettings(),
 )

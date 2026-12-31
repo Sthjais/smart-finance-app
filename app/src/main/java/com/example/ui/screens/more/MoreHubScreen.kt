@@ -22,19 +22,28 @@ import com.example.ui.components.SffCard
 private data class HubItem(val screen: MoreScreen, val titleKey: String, val subtitle: String, val icon: ImageVector)
 
 @Composable
-fun MoreHubScreen(language: String, onOpen: (MoreScreen) -> Unit) {
-    val items = listOf(
-        HubItem(MoreScreen.FAMILY, "family_mgmt", "Members, PIN locks & multi-device sync merge", Icons.Default.Groups),
-        HubItem(MoreScreen.DEBT, "debt_loans", "EMIs, Snowball vs Avalanche & amortization", Icons.Default.CreditCard),
-        HubItem(MoreScreen.INVESTMENTS, "investments", "FD, PPF, NPS, MF (AMFI search), Stocks, Gold", Icons.Default.TrendingUp),
-        HubItem(MoreScreen.CALENDAR, "bill_calendar", "Bills, renewals, Mar 31 80C & Jul 31 ITR", Icons.Default.CalendarMonth),
-        HubItem(MoreScreen.TAX_TRACKER, "tax_tracker", "80C / 80D / NPS caps & Old vs New Regime", Icons.Default.ReceiptLong),
-        HubItem(MoreScreen.CALCULATORS, "calculators", "Tax, HRA, SIP, FD, RD, PPF, CAGR, EMI, GST & more", Icons.Default.Calculate),
-        HubItem(MoreScreen.FREEDOM, "freedom_fire", "FIRE number & 5 / 10 / 15 / 20-year milestones", Icons.Default.Flag),
-        HubItem(MoreScreen.INSIGHTS, "insights", "Offline rule-based household money alerts", Icons.Default.Lightbulb),
-        HubItem(MoreScreen.REPORTS_EXPORT, "reports_export", "12-sheet Excel (.xlsx), PDF & CSV exports", Icons.Default.Description),
-        HubItem(MoreScreen.SETTINGS, "settings_privacy", "Theme, Hindi, PIN lock, AES-256 backup & logs", Icons.Default.Settings),
-    )
+fun MoreHubScreen(
+    language: String,
+    showMarketsTab: Boolean = true,
+    onOpen: (MoreScreen) -> Unit,
+) {
+    val items = buildList {
+        add(HubItem(MoreScreen.FAMILY, "family_mgmt", "Members, PIN locks & multi-device sync merge", Icons.Default.Groups))
+        add(HubItem(MoreScreen.BILL_SPLIT, "bill_split", "Split family bills & group tours with debt simplifier", Icons.Default.CallSplit))
+        add(HubItem(MoreScreen.DEBT, "debt_loans", "EMIs, Snowball vs Avalanche & amortization", Icons.Default.CreditCard))
+        add(HubItem(MoreScreen.INVESTMENTS, "investments", "FD, PPF, NPS, MF (AMFI search), Stocks, Gold", Icons.Default.TrendingUp))
+        if (!showMarketsTab) {
+            add(HubItem(MoreScreen.MARKETS, "tab_markets", "Live INR gold, silver, Nifty, Sensex & FX rates", Icons.Default.ShowChart))
+        }
+        add(HubItem(MoreScreen.CALENDAR, "bill_calendar", "Bills, renewals, Mar 31 80C & Jul 31 ITR", Icons.Default.CalendarMonth))
+        add(HubItem(MoreScreen.TAX_TRACKER, "tax_tracker", "80C / 80D / NPS caps & Old vs New Regime", Icons.Default.ReceiptLong))
+        add(HubItem(MoreScreen.CALCULATORS, "calculators", "Tax, HRA, SIP, FD, RD, PPF, CAGR, EMI, GST & more", Icons.Default.Calculate))
+        add(HubItem(MoreScreen.FREEDOM, "freedom_fire", "FIRE number & 5 / 10 / 15 / 20-year milestones", Icons.Default.Flag))
+        add(HubItem(MoreScreen.INSIGHTS, "insights", "Offline rule-based alerts & subscription hikes", Icons.Default.Lightbulb))
+        add(HubItem(MoreScreen.REPORTS_EXPORT, "reports_export", "Net Worth hero, summary card & Excel / PDF / CSV", Icons.Default.Description))
+        add(HubItem(MoreScreen.USER_GUIDE, "user_guide", "Step-by-step instructions, voice examples & tips", Icons.Default.MenuBook))
+        add(HubItem(MoreScreen.SETTINGS, "settings_privacy", "7 themes, Hindi, font size, backup & reset", Icons.Default.Settings))
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),

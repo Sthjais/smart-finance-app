@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,22 +15,28 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.domain.*
+import com.example.service.StatementParser
 import com.example.ui.MoreScreen
 import com.example.ui.components.*
 import com.example.ui.screens.home.*
-import com.example.ui.theme.*
+import com.example.ui.theme.LocalSffTokens
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -43,18 +51,65 @@ fun HomeScreen(
     onSelectMember: (String?) -> Unit,
     onSyncRecurring: () -> Unit,
     onAddTx: () -> Unit,
+    onVoiceAdd: () -> Unit,
     onScanReceipt: () -> Unit,
     onImportSms: () -> Unit,
     onOpenCalendar: () -> Unit,
     onOpenBudget: () -> Unit,
     onOpenSavings: () -> Unit,
     onOpenLedger: () -> Unit,
+    onOpenLedgerCategory: (String) -> Unit = {},
     onOpenMore: (MoreScreen) -> Unit,
     onEditTx: (TxRecord) -> Unit,
+    onQuickRepeatTx: (TxRecord) -> Unit = {},
+    onOpenMonthlyClosing: (Long) -> Unit = {},
+    onLogClipboardTx: (TxRecord) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val lang = state.settings.language
     val hide = state.settings.hideAmounts
     val selectedMember = state.settings.selectedMemberId
+    val extras = LocalSffTokens.current
+    val haptics = LocalHapticFeedback.current
+
+    var dismissedClipHash by remember { mutableStateOf(0) }
+    var clipCandidate by remember { mutableStateOf<Pair<Int, TxRecord>?>(null) }
+
+    fun inspectClipboard() {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+            if (clipText.length < 14 || clipText.length > 600) {
+                clipCandidate = null
+                return
+            }
+            val lower = clipText.lowercase()
+            val looksLikeBankMsg = listOf("debited", "credited", "spent", "paid", "upi", "rs", "inr", "₹", "acct", "card").count { lower.contains(it) } >= 2
+            if (!looksLikeBankMsg) {
+                clipCandidate = null
+                return
+            }
+            val hash = clipText.hashCode()
+            if (hash == dismissedClipHash) return
+            val parsed = StatementParser.parseSmsBlock(clipText, state.transactions).firstOrNull { !it.isDuplicate && it.amountPaise > 0L }
+            if (parsed != null) {
+                val memId = selectedMember ?: state.members.firstOrNull()?.id.orEmpty()
+                clipCandidate = hash to parsed.toTxRecord(memId)
+            } else {
+                clipCandidate = null
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, state.transactions.size) {
+        inspectClipboard()
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) inspectClipboard()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     val expectedIncome = remember(state.members, selectedMember) {
         if (selectedMember == null) state.members.sumOf { it.monthlyIncomePaise }
@@ -91,7 +146,33 @@ fun HomeScreen(
     val activeStrategy = remember(state.settings.activeStrategyId) { StrategyEngine.byId(state.settings.activeStrategyId) }
     val upcomingBills = remember(state.billDeadlines) { state.billDeadlines.filter { !it.isPaid }.sortedBy { it.dueDate }.take(3) }
     val recentTxs = remember(state.transactions, selectedMember) {
-        AccountingEngine.filterByMember(state.transactions, selectedMember).sortedByDescending { it.date }.take(5)
+        AccountingEngine.filterByMember(state.transactions, selectedMember).sortedByDescending { it.date }.take(6)
+    }
+    val topMonthExpenses = remember(state.transactions, activeMonth, selectedMember) {
+        AccountingEngine.filterByMember(state.transactions, selectedMember)
+            .filter { it.date.startsWith(activeMonth) && it.type == TxType.EXPENSE.key }
+            .sortedByDescending { it.amountPaise }
+            .take(3)
+    }
+    val quickRepeatItems = remember(state.transactions, selectedMember) {
+        val expenses = AccountingEngine.filterByMember(state.transactions, selectedMember)
+            .filter { it.type == TxType.EXPENSE.key && it.amountPaise > 0L }
+        expenses.groupBy { "${it.description.trim().lowercase()}|${it.category}|${it.amountPaise}" }
+            .values
+            .sortedWith(compareByDescending<List<TxRecord>> { it.size }.thenByDescending { it.maxOf { t -> t.date } })
+            .map { it.first() }
+            .take(5)
+    }
+    val sevenDaySpend = remember(state.transactions, selectedMember) {
+        val today = LocalDate.now()
+        val filtered = AccountingEngine.filterByMember(state.transactions, selectedMember)
+            .filter { it.type == TxType.EXPENSE.key }
+        (6L downTo 0L).map { offset ->
+            val d = today.minusDays(offset)
+            val dateStr = d.toString()
+            val lbl = d.dayOfWeek.name.take(2).lowercase().replaceFirstChar { it.uppercase() }
+            lbl to filtered.filter { it.date == dateStr }.sumOf { it.amountPaise }
+        }
     }
     val membersById = remember(state.members) { state.members.associateBy { it.id } }
     val activeLoans = remember(state.loans, selectedMember) {
@@ -108,10 +189,30 @@ fun HomeScreen(
         }.getOrDefault(activeMonth)
     }
     val incomeBase = maxOf(cashFlow.incomePaise, state.settings.planningIncomeOverridePaise, expectedIncome)
-    val alertEnvelopes = remember(state.transactions, state.categoryBudgets, activeMonth, selectedMember) {
-        PeriodAnalytics.categoryBudgetStatuses(state.transactions, state.categoryBudgets, activeMonth, selectedMember)
-            .filter { it.isOverBudget || it.isNearLimit }
+
+    val (dailyAvgPaise, projectedMonthEndPaise) = remember(activeMonth, cashFlow.expensePaise) {
+        val ym = runCatching { YearMonth.parse(activeMonth) }.getOrElse { YearMonth.now() }
+        val today = LocalDate.now()
+        val elapsed = if (ym == YearMonth.from(today)) today.dayOfMonth.coerceAtLeast(1) else ym.lengthOfMonth()
+        val avg = cashFlow.expensePaise / elapsed.toLong()
+        avg to (avg * ym.lengthOfMonth().toLong())
     }
+
+    val envelopeStatuses = remember(state.transactions, state.categoryBudgets, activeMonth, selectedMember) {
+        PeriodAnalytics.categoryBudgetStatuses(state.transactions, state.categoryBudgets, activeMonth, selectedMember)
+    }
+    val alertEnvelopes = remember(envelopeStatuses) {
+        envelopeStatuses.filter { it.isOverBudget || it.isNearLimit }
+    }
+    val cashflowForecast = remember(cashFlow.closingBalancePaise, state.billDeadlines, state.recurringSchedules, activeMonth) {
+        PeriodAnalytics.calculateCashflowForecast(
+            currentClosingPaise = cashFlow.closingBalancePaise,
+            billDeadlines = state.billDeadlines,
+            recurringSchedules = state.recurringSchedules,
+            yearMonth = activeMonth,
+        )
+    }
+    val subScan = remember(state.transactions) { SubscriptionDetector.scan(state.transactions) }
     val extraEmiHint = remember(activeLoans, hide) {
         if (activeLoans.isEmpty()) null
         else {
@@ -148,19 +249,20 @@ fun HomeScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Compact Context Bar: Member filter pills + Month Switcher
+        // Context Bar: Pill Member Filters + Month Switcher
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         FilterChip(
                             selected = selectedMember == null,
                             onClick = { onSelectMember(null) },
-                            label = { Text(AppStrings.tr("family", lang)) },
+                            label = { Text(AppStrings.tr("family", lang), fontWeight = FontWeight.SemiBold) },
                             leadingIcon = { Icon(Icons.Default.Groups, null, Modifier.size(16.dp)) },
+                            shape = CircleShape,
                             modifier = Modifier.testTag("filter_member_all"),
                         )
                     }
@@ -170,7 +272,8 @@ fun HomeScreen(
                         FilterChip(
                             selected = selectedMember == m.id,
                             onClick = { onSelectMember(m.id) },
-                            label = { Text(m.name.substringBefore(" ")) },
+                            label = { Text(m.name.substringBefore(" "), fontWeight = FontWeight.SemiBold) },
+                            shape = CircleShape,
                             leadingIcon = {
                                 if (isProtected && !isUnlocked) {
                                     Icon(Icons.Default.Lock, contentDescription = "PIN protected", modifier = Modifier.size(14.dp))
@@ -186,6 +289,7 @@ fun HomeScreen(
                             AssistChip(
                                 onClick = { onLockMemberBack(activeProtected) },
                                 label = { Text("Lock") },
+                                shape = CircleShape,
                                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = "Lock member", modifier = Modifier.size(14.dp)) },
                                 modifier = Modifier.testTag("lock_member_back_chip"),
                             )
@@ -198,19 +302,19 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        if (selectedMember == null) "Household Snapshot" else "${membersById[selectedMember]?.name?.substringBefore(" ")}'s Snapshot",
-                        style = MaterialTheme.typography.titleMedium,
+                        if (selectedMember == null) AppStrings.tr("spending_dashboard", lang) else "${membersById[selectedMember]?.name?.substringBefore(" ")} • ${AppStrings.tr("spending_dashboard", lang)}",
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { onShiftMonth(-1) }) {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month", modifier = Modifier.size(20.dp))
                             }
-                            Text(monthLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            Text(monthLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             IconButton(onClick = { onShiftMonth(1) }) {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next month", modifier = Modifier.size(20.dp))
                             }
@@ -220,33 +324,48 @@ fun HomeScreen(
             }
         }
 
-        // Executive Net Worth Hero Card + Health Score Gauge
-        item {
-            NetWorthHeroCard(
-                netWorthPaise = netWorth.netWorthPaise,
-                liquidCashPaise = netWorth.liquidCashPaise,
-                totalSavingsPaise = netWorth.totalSavingsPaise,
-                totalInvestmentsPaise = netWorth.totalInvestmentsValuePaise,
-                totalDebtPaise = netWorth.totalDebtPaise,
-                healthScore = healthScore,
-                hideAmounts = hide,
-                language = lang,
-            )
+        // Compact Live Markets Ticker Pill (1-tap access since Markets lives in More on 5-tab bar)
+        val mk = state.marketOverview
+        if (mk.gold24kPerGramPaise > 0L || mk.nifty50 > 0.0 || mk.usdInr > 0.0) {
+            item {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .clickable { onOpenMore(MoreScreen.MARKETS) }
+                        .testTag("home_markets_ticker_pill"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.ShowChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            val parts = buildList {
+                                if (mk.gold24kPerGramPaise > 0L) add("Gold ${Money.formatINRCompact(mk.gold24kPerGramPaise, hide)}/g")
+                                if (mk.nifty50 > 0.0) add("Nifty ${String.format(java.util.Locale.US, "%.0f", mk.nifty50)}")
+                                if (mk.usdInr > 0.0) add("USD ₹${String.format(java.util.Locale.US, "%.1f", mk.usdInr)}")
+                            }
+                            Text(
+                                parts.joinToString("  •  "),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open Markets", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
 
-        // Quick Action Dock (Add, Scan Bill, SMS/CSV, Sync Dues)
+        // Primary Hero Card: Total Monthly Spend (NO Net Worth on Home)
         item {
-            QuickActionDock(
-                onAddEntry = onAddTx,
-                onScanBill = onScanReceipt,
-                onImportSms = onImportSms,
-                onSyncRecurring = onSyncRecurring,
-            )
-        }
-
-        // Month-Wise Pulse: Total Expense vs Rest of Income + Safe-to-Spend + Stacked Bar
-        item {
-            MonthPulseCard(
+            MonthlySpendHeroCard(
                 monthLabel = monthLabel,
                 incomePaise = incomeBase,
                 expensePaise = cashFlow.expensePaise,
@@ -255,13 +374,339 @@ fun HomeScreen(
                 debtPaymentPaise = cashFlow.debtPaymentPaise,
                 safePerDayPaise = cashFlow.safeToSpendPerDayPaise,
                 daysLeft = cashFlow.daysLeftInMonth,
+                healthScore = healthScore,
+                totalAssetsPaise = netWorth.liquidCashPaise + netWorth.totalSavingsPaise + netWorth.totalInvestmentsValuePaise,
+                totalDebtPaise = netWorth.totalDebtPaise,
+                pendingBillsPaise = cashflowForecast.totalPendingOutflowPaise,
+                pendingBillsCount = cashflowForecast.pendingCount,
+                projectedClosingPaise = cashflowForecast.projectedClosingPaise,
                 hideAmounts = hide,
                 language = lang,
-                onClick = onOpenLedger,
+                onOpenLedger = onOpenLedger,
             )
         }
 
-        // Saving Amount Block with Circular Progress Gauge
+        // 1-Tap Clipboard UPI/SMS Quick Paste Banner (zero SMS permission!)
+        clipCandidate?.let { (hash, parsedTx) ->
+            item {
+                SffCard(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                    contentPadding = 14.dp,
+                    modifier = Modifier.testTag("home_clipboard_paste_card"),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (lang == "hi") "कॉपी किया गया लेन-देन जोड़ें?" else "Log copied transaction?",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "${parsedTx.description.ifBlank { parsedTx.category }} • ${Money.formatINRCompact(parsedTx.amountPaise, hide)} (${parsedTx.paymentMethod})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                dismissedClipHash = hash
+                                clipCandidate = null
+                            },
+                            modifier = Modifier.testTag("clipboard_dismiss_btn"),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss copied transaction", modifier = Modifier.size(18.dp))
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                dismissedClipHash = hash
+                                clipCandidate = null
+                                onLogClipboardTx(parsedTx)
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("clipboard_log_btn"),
+                        ) {
+                            Text(if (lang == "hi") "जोड़ें" else "Log", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick Action Dock (Add, Voice, Scan, SMS/CSV)
+        item {
+            QuickActionDock(
+                onAddEntry = onAddTx,
+                onVoiceAdd = onVoiceAdd,
+                onScanBill = onScanReceipt,
+                onImportSms = onImportSms,
+                language = lang,
+            )
+        }
+
+        // Smart Leftover Cash Decision Card (bank cash always remains in bank!)
+        val leftoverPaise = incomeBase - cashFlow.expensePaise - cashFlow.savingsPaise - cashFlow.debtPaymentPaise
+        if (leftoverPaise > 0L && state.settings.lastClosedMonth != activeMonth) {
+            item {
+                SffCard(
+                    modifier = Modifier
+                        .clickable { onOpenMonthlyClosing(leftoverPaise) }
+                        .testTag("home_leftover_cash_card"),
+                    containerColor = extras.positive.copy(alpha = 0.10f),
+                    contentPadding = 16.dp,
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.size(40.dp).clip(CircleShape).background(extras.positive.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = extras.positive, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (lang == "hi") "बची हुई नकदी: ${Money.formatINRCompact(leftoverPaise, hide)}"
+                                else "Leftover Cash: ${Money.formatINRCompact(leftoverPaise, hide)}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = extras.positive,
+                            )
+                            Text(
+                                if (lang == "hi") "पैसा बैंक में सुरक्षित है — तय करें कि इसका क्या करना है।"
+                                else "Still in your bank — decide whether to keep, earmark to a goal, or prepay debt.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            if (lang == "hi") "चुनें" else "Decide",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = extras.positive,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Quick-Repeat Frequent Expenses Strip
+        if (quickRepeatItems.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        AppStrings.tr("quick_repeat", lang),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(quickRepeatItems, key = { "qr_${it.id}" }) { sample ->
+                            AssistChip(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onQuickRepeatTx(sample)
+                                },
+                                shape = CircleShape,
+                                leadingIcon = {
+                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                },
+                                label = {
+                                    Text(
+                                        "${sample.description.ifBlank { AppStrings.categoryLabel(sample.category, lang) }.take(14)} • ${Money.formatINRCompact(sample.amountPaise, hide)}",
+                                        maxLines = 1,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                },
+                                modifier = Modifier.testTag("quick_repeat_${sample.id}"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Minimalist Expense Donut Chart for Category Breakdown
+        if (catBreakdown.isNotEmpty()) {
+            item {
+                ExpenseDonutCard(
+                    title = AppStrings.tr("expense_breakdown", lang),
+                    catBreakdown = catBreakdown,
+                    hideAmounts = hide,
+                    onSelectCategory = onOpenLedgerCategory,
+                )
+            }
+        }
+
+        // Budget Pace & Cash Flow Allocation Bar
+        item {
+            MonthlyAllocationPaceCard(
+                incomePaise = incomeBase,
+                expensePaise = cashFlow.expensePaise,
+                savingsPaise = cashFlow.savingsPaise,
+                debtPaymentPaise = cashFlow.debtPaymentPaise,
+                dailyAvgPaise = dailyAvgPaise,
+                projectedMonthEndExpensePaise = projectedMonthEndPaise,
+                hideAmounts = hide,
+                onOpenBudget = onOpenBudget,
+            )
+        }
+
+        // Overspend / Near-Limit Alert Banner
+        if (alertEnvelopes.isNotEmpty()) {
+            val top = alertEnvelopes.first()
+            val isOver = top.isOverBudget
+            val bannerColor = if (isOver) extras.alert else extras.warning
+            item {
+                SffCard(
+                    modifier = Modifier.clickable(onClick = onOpenBudget).testTag("home_budget_alert_banner"),
+                    containerColor = bannerColor.copy(alpha = 0.12f),
+                    contentPadding = 16.dp,
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = "Budget alert", tint = bannerColor, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (isOver) "${top.category} is over budget!" else "${top.category} is near budget limit",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = bannerColor,
+                            )
+                            Text(
+                                "${Money.formatINRCompact(top.spentPaise, hide)} of ${Money.formatINRCompact(top.limitPaise, hide)} (${(top.pctUsed * 100).toInt()}%)" +
+                                    if (alertEnvelopes.size > 1) " • +${alertEnvelopes.size - 1} more" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text("View", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = bannerColor)
+                    }
+                }
+            }
+        }
+
+        // Subscription Renewal & Price-Hike Alert Card
+        if (subScan.subscriptions.isNotEmpty()) {
+            item {
+                val hasHike = subScan.hikeCount > 0
+                val cardTint = if (hasHike) extras.alert.copy(alpha = 0.10f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                val accent = if (hasHike) extras.alert else MaterialTheme.colorScheme.primary
+                SffCard(
+                    modifier = Modifier
+                        .clickable(onClick = onOpenCalendar)
+                        .testTag("home_subscriptions_alert_card"),
+                    containerColor = cardTint,
+                    contentPadding = 16.dp,
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.size(40.dp).clip(CircleShape).background(accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Autorenew, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (lang == "hi") {
+                                    if (hasHike) "${subScan.hikeCount} सब्सक्रिप्शन महंगे हुए!" else "${subScan.subscriptions.size} आवर्ती सब्सक्रिप्शन"
+                                } else {
+                                    if (hasHike) "${subScan.hikeCount} Subscription Price Hike${if (subScan.hikeCount == 1) "" else "s"}" else "${subScan.subscriptions.size} Recurring Subscriptions"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = accent,
+                            )
+                            Text(
+                                if (lang == "hi") "अनुमानित ${Money.formatINRCompact(subScan.totalMonthlyBurnPaise, hide)}/माह • कैलेंडर में ट्रैक करें"
+                                else "Est. ${Money.formatINRCompact(subScan.totalMonthlyBurnPaise, hide)}/mo • Tap to track in Bill Calendar",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            if (lang == "hi") "देखें" else "Review",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 7-Day Daily Spending Rhythm Bar Chart
+        item {
+            DailySpendingRhythmCard(dailySpend = sevenDaySpend, hideAmounts = hide)
+        }
+
+        // Top 3 Expenses / Merchants with Soft Pastel Circular Badges
+        item {
+            TopMerchantsCard(
+                topTxs = topMonthExpenses,
+                hideAmounts = hide,
+                onEditTx = onEditTx,
+                onOpenLedger = onOpenLedger,
+            )
+        }
+
+        // Budget Envelopes Snapshot (top 3 caps right on Home)
+        if (envelopeStatuses.isNotEmpty()) {
+            item {
+                SffCard {
+                    SectionHeader("Category Envelopes", "Manage", onOpenBudget)
+                    Spacer(Modifier.height(6.dp))
+                    envelopeStatuses.take(3).forEachIndexed { idx, st ->
+                        val barColor = when {
+                            st.isOverBudget -> extras.alert
+                            st.isNearLimit -> extras.warning
+                            else -> extras.positive
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenLedgerCategory(st.category) }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CategoryIconBadge(st.category, size = 36.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(st.category, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${Money.formatINRCompact(st.spentPaise, hide)} / ${Money.formatINRCompact(st.limitPaise, hide)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = barColor,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                LinearProgressIndicator(
+                                    progress = { st.pctUsed.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                                    color = barColor,
+                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                )
+                            }
+                        }
+                        if (idx < minOf(2, envelopeStatuses.lastIndex)) Spacer(Modifier.height(4.dp))
+                    }
+                }
+            }
+        }
+
+        // Saving Amount & Goals Progress Block
         item {
             SavingBlockCard(
                 totalSavedPaise = netWorth.totalSavingsPaise,
@@ -274,41 +719,7 @@ fun HomeScreen(
             )
         }
 
-        // Budget Overspend / Near-Limit Alert Banner
-        if (alertEnvelopes.isNotEmpty()) {
-            val top = alertEnvelopes.first()
-            val isOver = top.isOverBudget
-            val bannerColor = if (isOver) ExpenseRose else DebtAmber
-            item {
-                SffCard(
-                    modifier = Modifier.clickable(onClick = onOpenBudget).testTag("home_budget_alert_banner"),
-                    containerColor = bannerColor.copy(alpha = 0.11f),
-                    contentPadding = 12.dp,
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.WarningAmber, contentDescription = "Budget alert", tint = bannerColor, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (isOver) "${top.category} is over budget!" else "${top.category} is near budget limit",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = bannerColor,
-                            )
-                            Text(
-                                "${Money.formatINRCompact(top.spentPaise, hide)} of ${Money.formatINRCompact(top.limitPaise, hide)} (${(top.pctUsed * 100).toInt()}%)" +
-                                    if (alertEnvelopes.size > 1) " • +${alertEnvelopes.size - 1} more" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Text("View", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = bannerColor)
-                    }
-                }
-            }
-        }
-
-        // Loan & EMI Repayment Block with Repaid % Ring + 1 Extra EMI/yr What-If hint
+        // Loan & EMI Repayment Block + 1 Extra EMI/yr What-If Hint
         item {
             LoanRepaymentBlockCard(
                 activeLoanCount = activeLoans.size,
@@ -324,62 +735,26 @@ fun HomeScreen(
             )
         }
 
-        // 6-Month Net Worth Growth Chart
-        if (state.netWorthSnapshots.size >= 2) {
-            item {
-                NetWorthGrowthChartCard(
-                    snapshots = state.netWorthSnapshots,
-                    hideAmounts = hide,
-                )
-            }
-        }
-
-        // Cash Flow Equation Strip + 6 Compact KPIs
-        item {
-            SffCard(containerColor = MaterialTheme.colorScheme.secondaryContainer, contentPadding = 14.dp) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(AppStrings.tr("cash_flow_eq", lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = onSyncRecurring, modifier = Modifier.testTag("sync_recurring_btn")) {
-                        Icon(Icons.Default.Sync, null, Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(AppStrings.tr("sync_recurring", lang), fontSize = 12.sp)
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    EqStat(AppStrings.tr("opening", lang), cashFlow.openingBalancePaise, hide, MaterialTheme.colorScheme.onSecondaryContainer)
-                    EqStat(AppStrings.tr("income", lang), cashFlow.incomePaise, hide, IncomeGreen)
-                    EqStat(AppStrings.tr("closing", lang), cashFlow.closingBalancePaise, hide, MaterialTheme.colorScheme.primary)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    EqStat(AppStrings.tr("expense", lang), cashFlow.expensePaise, hide, ExpenseRose)
-                    EqStat(AppStrings.tr("savings", lang), cashFlow.savingsPaise, hide, SavingTeal)
-                    EqStat(AppStrings.tr("debt", lang), cashFlow.debtPaymentPaise, hide, DebtAmber)
-                }
-                if (cashFlow.transferVolumePaise > 0L) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Internal transfers excluded: ${Money.formatINR(cashFlow.transferVolumePaise, hide)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TransferBlue,
-                    )
-                }
-            }
-        }
-
         // Upcoming Bills & Deadlines with Urgency Tags
         item {
             val today = LocalDate.now()
             SffCard {
                 SectionHeader(AppStrings.tr("upcoming_bills", lang), "View All", onOpenCalendar)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onSyncRecurring, shape = CircleShape, modifier = Modifier.testTag("sync_recurring_btn")) {
+                        Icon(Icons.Default.Sync, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(AppStrings.tr("sync_recurring", lang), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 if (upcomingBills.isEmpty()) {
                     Text("No pending deadlines.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     upcomingBills.forEachIndexed { idx, b ->
                         val daysAway = runCatching { ChronoUnit.DAYS.between(today, LocalDate.parse(b.dueDate)) }.getOrDefault(99L)
                         val urgencyColor = when {
-                            daysAway < 0 -> ExpenseRose
-                            daysAway <= 7 -> DebtAmber
+                            daysAway < 0 -> extras.alert
+                            daysAway <= 7 -> extras.warning
                             else -> MaterialTheme.colorScheme.primary
                         }
                         val urgencyLabel = when {
@@ -389,23 +764,22 @@ fun HomeScreen(
                             else -> b.dueDate
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(b.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "${b.category} • $urgencyLabel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = urgencyColor,
-                                    fontWeight = FontWeight.Medium,
-                                )
+                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                CategoryIconBadge(b.category, size = 38.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(b.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text("${b.category} • $urgencyLabel", style = MaterialTheme.typography.labelSmall, color = urgencyColor, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                             if (b.amountPaise > 0L) {
-                                MoneyText(b.amountPaise, hide, fontSizeSp = 14f, fontWeight = FontWeight.Bold)
+                                MoneyText(b.amountPaise, hide, fontSizeSp = 15f, fontWeight = FontWeight.Bold)
                             } else {
-                                Text("Filing", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text("Filing", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
                         }
                         if (idx < upcomingBills.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -414,24 +788,13 @@ fun HomeScreen(
             }
         }
 
-        // Upgraded 5-Month Trend Chart
+        // 5-Month Trend Chart (Palette-aware: Lime & Mint in Dark Fintech!)
         item {
             TrendBarChartCard(
                 title = AppStrings.tr("monthly_trend", lang),
                 trend = trend,
                 hideAmounts = hide,
             )
-        }
-
-        // Upgraded Expense Donut Chart with centered total
-        if (catBreakdown.isNotEmpty()) {
-            item {
-                ExpenseDonutCard(
-                    title = AppStrings.tr("expense_breakdown", lang),
-                    catBreakdown = catBreakdown,
-                    hideAmounts = hide,
-                )
-            }
         }
 
         // Active Strategy Progress
@@ -441,76 +804,58 @@ fun HomeScreen(
             SffCard {
                 SectionHeader(AppStrings.tr("active_strategy", lang), "Change", onOpenBudget)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    CircularGauge(progress = progress, color = SavingTeal, centerText = "${(progress * 100).toInt()}%", size = 48.dp)
-                    Spacer(Modifier.width(12.dp))
+                    CircularGauge(progress = progress, color = MaterialTheme.colorScheme.primary, centerText = "${(progress * 100).toInt()}%", size = 54.dp)
+                    Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text("#${activeStrategy.number} ${activeStrategy.name}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(activeStrategy.tagline, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                         Text(
                             "${Money.formatINR(cashFlow.savingsPaise, hide)} / ${Money.formatINR(targetSave, hide)} target",
                             style = MaterialTheme.typography.labelSmall,
-                            color = SavingTeal,
-                            fontWeight = FontWeight.Medium,
+                            color = extras.positive,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
             }
         }
 
-        // Family Contributions Leaderboard
-        item {
-            SffCard {
-                SectionHeader(AppStrings.tr("family_contributions", lang), "Manage", { onOpenMore(MoreScreen.FAMILY) })
-                memberContribs.forEachIndexed { i, mc ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        MemberAvatar(mc.member, size = 36.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(mc.member.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text("Inc ${Money.formatINRCompact(mc.incomePaise, hide)} • Exp ${Money.formatINRCompact(mc.expensePaise, hide)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("Saved", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            MoneyText(mc.savingsPaise, hide, color = SavingTeal, fontSizeSp = 13f, fontWeight = FontWeight.Bold, compact = true)
-                        }
-                    }
-                    if (i < memberContribs.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-            }
-        }
-
-        // Investment Mix
-        if (state.investments.isNotEmpty()) {
-            val totalInv = state.investments.sumOf { it.currentValuePaise }.coerceAtLeast(1L)
-            val byType = state.investments.groupBy { it.assetType }.mapValues { (_, l) -> l.sumOf { it.currentValuePaise } }.toList().sortedByDescending { it.second }
+        // Family Contributions (only when >1 member)
+        if (memberContribs.size > 1) {
             item {
                 SffCard {
-                    SectionHeader(AppStrings.tr("investment_mix", lang), "Portfolio", { onOpenMore(MoreScreen.INVESTMENTS) })
-                    Spacer(Modifier.height(6.dp))
-                    byType.take(4).forEach { (type, valPaise) ->
-                        val pct = (valPaise * 100L / totalInv).toInt()
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("$type ($pct%)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                            MoneyText(valPaise, hide, fontSizeSp = 12f, compact = true)
+                    SectionHeader(AppStrings.tr("family_contributions", lang), "Manage", { onOpenMore(MoreScreen.FAMILY) })
+                    memberContribs.forEachIndexed { i, mc ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            MemberAvatar(mc.member, size = 40.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(mc.member.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Inc ${Money.formatINRCompact(mc.incomePaise, hide)} • Spend ${Money.formatINRCompact(mc.expensePaise, hide)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Saved", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                MoneyText(mc.savingsPaise, hide, color = extras.positive, fontSizeSp = 14f, fontWeight = FontWeight.Bold, compact = true)
+                            }
                         }
-                        LinearProgressIndicator(
-                            progress = { (valPaise.toFloat() / totalInv.toFloat()).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        )
+                        if (i < memberContribs.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
         }
 
-        // Top 3 Insights
+        // Top 3 Smart Insights
         if (insights.isNotEmpty()) {
             item {
                 SffCard {
                     SectionHeader(AppStrings.tr("top_insights", lang), "All", { onOpenMore(MoreScreen.INSIGHTS) })
                     insights.forEachIndexed { idx, ins ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
+                        val tint = when (ins.severity) {
+                            "warn" -> extras.warning
+                            "good" -> extras.positive
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.Top) {
                             Icon(
                                 when (ins.severity) {
                                     "warn" -> Icons.Default.WarningAmber
@@ -518,14 +863,10 @@ fun HomeScreen(
                                     else -> Icons.Default.Lightbulb
                                 },
                                 contentDescription = null,
-                                tint = when (ins.severity) {
-                                    "warn" -> DebtAmber
-                                    "good" -> IncomeGreen
-                                    else -> MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.size(18.dp).padding(top = 2.dp),
+                                tint = tint,
+                                modifier = Modifier.size(20.dp).padding(top = 2.dp),
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(ins.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(ins.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -537,29 +878,39 @@ fun HomeScreen(
             }
         }
 
-        // Recent Activity
+        // Recent Activity with Clean Pastel Circular Category Icons
         item {
             SffCard {
-                SectionHeader(AppStrings.tr("recent_activity", lang), "All", onOpenLedger)
+                SectionHeader(AppStrings.tr("recent_activity", lang), "View All", onOpenLedger)
                 if (recentTxs.isEmpty()) {
-                    EmptyHint(AppStrings.tr("no_data", lang))
+                    EmptyHint("Tap + or Voice to log your first transaction!")
                 } else {
                     recentTxs.forEachIndexed { i, tx ->
-                        val mem = membersById[tx.memberId]
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onEditTx(tx) }
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            MemberAvatar(mem, size = 34.dp)
-                            Spacer(Modifier.width(10.dp))
+                            CategoryIconBadge(tx.category, size = 40.dp)
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(tx.description.ifBlank { tx.category }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${tx.date} • ${tx.category} • ${tx.paymentMethod}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(
+                                    tx.description.ifBlank { tx.category },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${tx.date} • ${AppStrings.categoryLabel(tx.category, lang)} • ${tx.paymentMethod}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
                             }
-                            MoneyText(tx.amountPaise, hide, color = txTypeColor(tx.type), fontSizeSp = 13f, fontWeight = FontWeight.SemiBold)
+                            MoneyText(tx.amountPaise, hide, color = txTypeColor(tx.type), fontSizeSp = 15f, fontWeight = FontWeight.Bold)
                         }
                         if (i < recentTxs.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
@@ -567,14 +918,6 @@ fun HomeScreen(
             }
         }
 
-        item { Spacer(Modifier.height(72.dp)) }
-    }
-}
-
-@Composable
-private fun EqStat(label: String, paise: Long, hide: Boolean, color: Color) {
-    Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        MoneyText(paise, hide, color = color, fontSizeSp = 13f, fontWeight = FontWeight.Bold, compact = true)
+        item { Spacer(Modifier.height(78.dp)) }
     }
 }

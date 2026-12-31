@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Smart Family Finance</string>
+    <string name="app_name">Super Finance</string>
     <string name="tab_home">होम</string>
     <string name="tab_transactions">खाता</string>
     <string name="tab_budget">बजट</string>
@@ -13,6 +13,9 @@
     <string name="cd_month_prev">पिछला महीना</string>
     <string name="cd_month_next">अगला महीना</string>
     <string name="notif_channel_reminder">दैनिक खर्च रिमाइंडर</string>
-    <string name="notif_reminder_title">Smart Family Finance</string>
+    <string name="notif_reminder_title">Super Finance</string>
     <string name="notif_reminder_body">आज के पारिवारिक खर्च दर्ज करने के लिए 1 मिनट निकालें।</string>
+    <string name="shortcut_add_expense">खर्च जोड़ें</string>
+    <string name="shortcut_voice_entry">बोलकर जोड़ें</string>
+    <string name="shortcut_scan_receipt">रसीद स्कैन</string>
 </resources>

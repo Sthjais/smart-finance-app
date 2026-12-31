@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -40,8 +42,10 @@ import java.util.UUID
 @Composable
 fun ReceiptScanModal(
     members: List<FamilyMember>,
+    splitGroups: List<SplitGroup> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (TxRecord) -> Unit,
+    onSendToSplitGroup: ((SplitExpense) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -57,6 +61,8 @@ fun ReceiptScanModal(
     var memberId by remember { mutableStateOf(members.firstOrNull()?.id.orEmpty()) }
     var hasResult by remember { mutableStateOf(false) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    var sendToSplit by remember { mutableStateOf(false) }
+    var selectedGroupId by remember(splitGroups) { mutableStateOf(splitGroups.firstOrNull()?.id) }
 
     fun processImageUri(uri: Uri) {
         scope.launch {
@@ -188,30 +194,74 @@ fun ReceiptScanModal(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (splitGroups.isNotEmpty() && onSendToSplitGroup != null) {
+                    HorizontalDivider()
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Send to Bill Split Group", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Directly split this scanned bill among tour or family members", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = sendToSplit, onCheckedChange = { sendToSplit = it }, modifier = Modifier.testTag("scan_send_to_split_toggle"))
+                    }
+                    if (sendToSplit) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(splitGroups, key = { it.id }) { grp ->
+                                FilterChip(
+                                    selected = selectedGroupId == grp.id,
+                                    onClick = { selectedGroupId = grp.id },
+                                    label = { Text(grp.name) },
+                                )
+                            }
+                        }
+                    }
+                }
                 val amtPaise = Money.parseRupeesToPaise(totalText)
                 Button(
                     onClick = {
                         if (amtPaise > 0L) {
-                            onSave(
-                                TxRecord(
-                                    id = UUID.randomUUID().toString(),
-                                    date = date,
-                                    type = TxType.EXPENSE.key,
-                                    amountPaise = amtPaise,
-                                    category = category.ifBlank { "Shopping" },
-                                    description = merchant.ifBlank { "Scanned Receipt" },
-                                    memberId = memberId,
-                                    paymentMethod = "Card",
-                                    receiptPath = savedPath,
-                                    gstPaise = Money.parseRupeesToPaise(gstText),
+                            val activeGroup = splitGroups.firstOrNull { it.id == selectedGroupId }
+                            if (sendToSplit && activeGroup != null && onSendToSplitGroup != null) {
+                                val payer = members.firstOrNull { it.id == memberId }?.name?.substringBefore(" ")
+                                    ?: activeGroup.participants.firstOrNull().orEmpty()
+                                onSendToSplitGroup(
+                                    SplitExpense(
+                                        id = "se_${UUID.randomUUID().toString().take(8)}",
+                                        groupId = activeGroup.id,
+                                        title = merchant.ifBlank { "Scanned Receipt" },
+                                        amountPaise = amtPaise,
+                                        paidBy = payer,
+                                        splitMode = "equal",
+                                        participantsCsv = activeGroup.participantsCsv,
+                                        category = category.ifBlank { "Dining & Food" },
+                                        date = date,
+                                    )
                                 )
-                            )
+                            } else {
+                                onSave(
+                                    TxRecord(
+                                        id = UUID.randomUUID().toString(),
+                                        date = date,
+                                        type = TxType.EXPENSE.key,
+                                        amountPaise = amtPaise,
+                                        category = category.ifBlank { "Shopping" },
+                                        description = merchant.ifBlank { "Scanned Receipt" },
+                                        memberId = memberId,
+                                        paymentMethod = "Card",
+                                        receiptPath = savedPath,
+                                        gstPaise = Money.parseRupeesToPaise(gstText),
+                                    )
+                                )
+                            }
                         }
                     },
                     enabled = amtPaise > 0L,
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("scan_confirm_save_btn"),
                 ) {
-                    Text("Confirm & Save Receipt")
+                    Text(if (sendToSplit && splitGroups.isNotEmpty() && onSendToSplitGroup != null) "Add to Bill Split Group" else "Confirm & Save Receipt")
                 }
             }
         }

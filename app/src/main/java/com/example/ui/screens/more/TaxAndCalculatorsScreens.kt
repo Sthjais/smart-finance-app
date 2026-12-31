@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.*
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
-import com.example.ui.theme.IncomeGreen
+import com.example.ui.theme.LocalSffTokens
 
 @Composable
 fun TaxTrackerScreen(state: HouseholdState) {
@@ -110,6 +110,7 @@ fun TaxTrackerScreen(state: HouseholdState) {
 
 @Composable
 private fun TaxCapBar(label: String, used: Long, cap: Long, hide: Boolean) {
+    val extras = LocalSffTokens.current
     val pct = (used.toFloat() / cap.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -120,7 +121,7 @@ private fun TaxCapBar(label: String, used: Long, cap: Long, hide: Boolean) {
         LinearProgressIndicator(
             progress = { pct },
             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-            color = if (pct >= 1f) IncomeGreen else MaterialTheme.colorScheme.primary,
+            color = if (pct >= 1f) extras.positive else MaterialTheme.colorScheme.primary,
             trackColor = MaterialTheme.colorScheme.surfaceVariant,
         )
     }
@@ -142,6 +143,7 @@ fun CalculatorsScreen(
     var c by remember { mutableStateOf("10") }
     var d by remember { mutableStateOf("0") }
     var toggle by remember { mutableStateOf(false) }
+    var showAllSaved by remember { mutableStateOf(false) }
 
     val resultSummary: Pair<String, String> = remember(selected, a, b, c, d, toggle) {
         val av = a.toDoubleOrNull() ?: 0.0
@@ -291,8 +293,18 @@ fun CalculatorsScreen(
         }
 
         if (state.savedCalculations.isNotEmpty()) {
-            item { Text("Saved Calculations", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
-            items(state.savedCalculations, key = { it.id }) { sc ->
+            val shownCalcs = if (showAllSaved) state.savedCalculations else state.savedCalculations.take(3)
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Recent Saved Calculations (${state.savedCalculations.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (state.savedCalculations.size > 3) {
+                        TextButton(onClick = { showAllSaved = !showAllSaved }, modifier = Modifier.testTag("toggle_all_calcs_btn")) {
+                            Text(if (showAllSaved) "Show Top 3" else "Show All (${state.savedCalculations.size})")
+                        }
+                    }
+                }
+            }
+            items(shownCalcs, key = { it.id }) { sc ->
                 SffCard(contentPadding = 12.dp) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

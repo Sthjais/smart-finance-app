@@ -75,7 +75,7 @@ object ExportService {
         val mutedPaint = Paint().apply { color = Color.rgb(100, 116, 139); textSize = 9f }
 
         var y = 44f
-        canvas.drawText("Smart Family Finance — Household Report", 36f, y, titlePaint)
+        canvas.drawText("Super Finance — Household Report", 36f, y, titlePaint)
         y += 18f
         canvas.drawText("Generated: ${LocalDate.now()}  |  Active Month: $ym  |  Rule: $TAX_RULE_VERSION", 36f, y, mutedPaint)
         y += 26f

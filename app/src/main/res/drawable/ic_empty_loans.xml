@@ -1,0 +1,32 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <!-- Soft pastel mint circular backdrop -->
+    <path
+        android:fillColor="#D1FAE5"
+        android:pathData="M60,10 A50,50 0 1,0 60,110 A50,50 0 1,0 60,10 Z" />
+    <!-- Shield -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#059669"
+        android:strokeWidth="3"
+        android:strokeLineJoin="round"
+        android:pathData="M60,24 L88,36 L88,60 C88,78 75,92 60,98 C45,92 32,78 32,60 L32,36 Z" />
+    <!-- Inner soft mint fill -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M60,32 L80,41 L80,59 C80,72 71,83 60,88 C49,83 40,72 40,59 L40,41 Z" />
+    <!-- Checkmark -->
+    <path
+        android:strokeColor="#065F46"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M48,60 L56,68 L73,50" />
+    <!-- Subtle sparkle dots -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M24,34 A3.5,3.5 0 1,0 24,41 A3.5,3.5 0 1,0 24,34 Z M96,28 A4,4 0 1,0 96,36 A4,4 0 1,0 96,28 Z M98,72 A3,3 0 1,0 98,78 A3,3 0 1,0 98,72 Z" />
+</vector>

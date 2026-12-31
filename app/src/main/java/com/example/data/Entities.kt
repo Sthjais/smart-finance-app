@@ -216,7 +216,9 @@ data class AppSettingsEntity(
     @PrimaryKey val id: Int = 1,
     val darkMode: Boolean,
     val useSystemTheme: Boolean,
+    val themePalette: String = "neobank",
     val language: String,
+    val fontScale: Float = 1.0f,
     val hideAmounts: Boolean,
     val activeStrategyId: String,
     val planningIncomeOverridePaise: Long,
@@ -228,21 +230,68 @@ data class AppSettingsEntity(
     val eveningReminderEnabled: Boolean,
     val eveningReminderTime: String,
     val selectedMemberId: String?,
+    val showMarketsTab: Boolean = true,
     val lastSyncedMonthBanner: String,
     val hasSeededSampleData: Boolean,
+    val onboardingCompleted: Boolean = true,
+    val lastBackupAtMillis: Long = 0L,
+    val backupFolderUri: String = "",
+    val autoBackupEnabled: Boolean = false,
+    val lastClosedMonth: String = "",
 ) {
     fun toDomain() = AppSettings(
-        darkMode, useSystemTheme, language, hideAmounts, activeStrategyId,
-        planningIncomeOverridePaise, openingBalancePaise, syncOnOpen, appPinHash,
-        biometricEnabled, autoLockMinutes, eveningReminderEnabled, eveningReminderTime,
-        selectedMemberId, lastSyncedMonthBanner, hasSeededSampleData
+        darkMode = darkMode,
+        useSystemTheme = useSystemTheme,
+        themePalette = themePalette,
+        language = language,
+        fontScale = fontScale,
+        hideAmounts = hideAmounts,
+        activeStrategyId = activeStrategyId,
+        planningIncomeOverridePaise = planningIncomeOverridePaise,
+        openingBalancePaise = openingBalancePaise,
+        syncOnOpen = syncOnOpen,
+        appPinHash = appPinHash,
+        biometricEnabled = biometricEnabled,
+        autoLockMinutes = autoLockMinutes,
+        eveningReminderEnabled = eveningReminderEnabled,
+        eveningReminderTime = eveningReminderTime,
+        selectedMemberId = selectedMemberId,
+        showMarketsTab = showMarketsTab,
+        lastSyncedMonthBanner = lastSyncedMonthBanner,
+        hasSeededSampleData = hasSeededSampleData,
+        onboardingCompleted = onboardingCompleted,
+        lastBackupAtMillis = lastBackupAtMillis,
+        backupFolderUri = backupFolderUri,
+        autoBackupEnabled = autoBackupEnabled,
+        lastClosedMonth = lastClosedMonth,
     )
     companion object {
         fun fromDomain(s: AppSettings) = AppSettingsEntity(
-            1, s.darkMode, s.useSystemTheme, s.language, s.hideAmounts, s.activeStrategyId,
-            s.planningIncomeOverridePaise, s.openingBalancePaise, s.syncOnOpen, s.appPinHash,
-            s.biometricEnabled, s.autoLockMinutes, s.eveningReminderEnabled, s.eveningReminderTime,
-            s.selectedMemberId, s.lastSyncedMonthBanner, s.hasSeededSampleData
+            id = 1,
+            darkMode = s.darkMode,
+            useSystemTheme = s.useSystemTheme,
+            themePalette = s.themePalette,
+            language = s.language,
+            fontScale = s.fontScale,
+            hideAmounts = s.hideAmounts,
+            activeStrategyId = s.activeStrategyId,
+            planningIncomeOverridePaise = s.planningIncomeOverridePaise,
+            openingBalancePaise = s.openingBalancePaise,
+            syncOnOpen = s.syncOnOpen,
+            appPinHash = s.appPinHash,
+            biometricEnabled = s.biometricEnabled,
+            autoLockMinutes = s.autoLockMinutes,
+            eveningReminderEnabled = s.eveningReminderEnabled,
+            eveningReminderTime = s.eveningReminderTime,
+            selectedMemberId = s.selectedMemberId,
+            showMarketsTab = s.showMarketsTab,
+            lastSyncedMonthBanner = s.lastSyncedMonthBanner,
+            hasSeededSampleData = s.hasSeededSampleData,
+            onboardingCompleted = s.onboardingCompleted,
+            lastBackupAtMillis = s.lastBackupAtMillis,
+            backupFolderUri = s.backupFolderUri,
+            autoBackupEnabled = s.autoBackupEnabled,
+            lastClosedMonth = s.lastClosedMonth,
         )
     }
 }
@@ -270,4 +319,52 @@ data class NetWorthSnapshotEntity(
         fun fromDomain(n: NetWorthSnapshot) = NetWorthSnapshotEntity(n.yearMonth, n.netWorthPaise, n.assetsPaise, n.debtPaise)
     }
 }
+
+@Entity(tableName = "custom_categories")
+data class CustomCategoryEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val type: String,
+) {
+    fun toDomain() = CustomCategory(id, name, type)
+    companion object {
+        fun fromDomain(c: CustomCategory) = CustomCategoryEntity(c.id, c.name, c.type)
+    }
+}
+
+@Entity(tableName = "split_groups")
+data class SplitGroupEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val kind: String,
+    val participantsCsv: String,
+    val createdAt: Long,
+) {
+    fun toDomain() = SplitGroup(id, name, kind, participantsCsv, createdAt)
+    companion object {
+        fun fromDomain(g: SplitGroup) = SplitGroupEntity(g.id, g.name, g.kind, g.participantsCsv, g.createdAt)
+    }
+}
+
+@Entity(tableName = "split_expenses")
+data class SplitExpenseEntity(
+    @PrimaryKey val id: String,
+    val groupId: String,
+    val title: String,
+    val amountPaise: Long,
+    val paidBy: String,
+    val splitMode: String,
+    val splitsSpec: String,
+    val participantsCsv: String,
+    val category: String,
+    val date: String,
+    val isSettlement: Boolean,
+    val createdAt: Long,
+) {
+    fun toDomain() = SplitExpense(id, groupId, title, amountPaise, paidBy, splitMode, splitsSpec, participantsCsv, category, date, isSettlement, createdAt)
+    companion object {
+        fun fromDomain(e: SplitExpense) = SplitExpenseEntity(e.id, e.groupId, e.title, e.amountPaise, e.paidBy, e.splitMode, e.splitsSpec, e.participantsCsv, e.category, e.date, e.isSettlement, e.createdAt)
+    }
+}
+
 

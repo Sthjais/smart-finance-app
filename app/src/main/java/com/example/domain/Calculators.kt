@@ -221,6 +221,39 @@ object Calculators {
         return monthsSaved to savedInterest
     }
 
+    data class PrepaymentImpact(
+        val newBalancePaise: Long,
+        val newTenureMonths: Int,
+        val monthsSaved: Int,
+        val interestSavedPaise: Long,
+    )
+
+    /** Computes exact balance, remaining EMI count, months saved, and interest saved after a one-time lump-sum prepayment. */
+    fun calculateLumpSumPrepaymentImpact(loan: LoanRecord, prepayPaise: Long): PrepaymentImpact {
+        val clamped = prepayPaise.coerceIn(0L, loan.remainingPaise)
+        if (clamped <= 0L || loan.remainingPaise <= 0L) {
+            return PrepaymentImpact(loan.remainingPaise, loan.tenureMonthsRemaining, 0, 0L)
+        }
+        val baseRows = buildAmortizationSchedule(loan, extraMonthlyPaise = 0L)
+        val baseMonths = if (baseRows.isNotEmpty()) baseRows.size else loan.tenureMonthsRemaining
+        val baseInterest = baseRows.sumOf { it.interestPaise }
+
+        val newBal = (loan.remainingPaise - clamped).coerceAtLeast(0L)
+        if (newBal == 0L) {
+            return PrepaymentImpact(0L, 0, baseMonths, baseInterest)
+        }
+        val afterLoan = loan.copy(remainingPaise = newBal)
+        val afterRows = buildAmortizationSchedule(afterLoan, extraMonthlyPaise = 0L)
+        val newMonths = afterRows.size
+        val afterInterest = afterRows.sumOf { it.interestPaise }
+        return PrepaymentImpact(
+            newBalancePaise = newBal,
+            newTenureMonths = newMonths,
+            monthsSaved = (baseMonths - newMonths).coerceAtLeast(0),
+            interestSavedPaise = (baseInterest - afterInterest).coerceAtLeast(0L),
+        )
+    }
+
     fun buildAmortizationSchedule(loan: LoanRecord, extraMonthlyPaise: Long = 0L): List<AmortizationRow> {
         val rows = mutableListOf<AmortizationRow>()
         val r = loan.annualInterestPct / 12.0 / 100.0
