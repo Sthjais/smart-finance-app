@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Smart Family Finance"
+rootProject.name = "Super Finance"
 
 include(":app")
