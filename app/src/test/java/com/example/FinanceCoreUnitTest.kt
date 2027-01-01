@@ -463,7 +463,8 @@ class FinanceCoreUnitTest {
     fun superFinanceRenameThemesAndMoneyScoreBreakdown() {
         assertEquals("Super Finance", AppStrings.tr("app_title", "en"))
         assertEquals("सुपर फाइनेंस", AppStrings.tr("app_title", "hi"))
-        assertEquals(5, com.example.ui.theme.AVAILABLE_THEME_PALETTES.size)
+        assertEquals(6, com.example.ui.theme.AVAILABLE_THEME_PALETTES.size)
+        assertTrue(com.example.ui.theme.AVAILABLE_THEME_PALETTES.any { it.id == com.example.ui.theme.ThemePaletteIds.GLASS })
 
         val breakdown = com.example.ui.screens.home.computeMoneyScoreBreakdown(
             incomePaise = Money.toPaise(100_000.0),
@@ -538,5 +539,324 @@ class FinanceCoreUnitTest {
             ),
             hits.map { it.kind }.toSet(),
         )
+    }
+
+    @Test
+    fun dateDisplayFormatRoundTripsIsoAndDdMmYyyySafely() {
+        assertEquals("25-12-2026", DateDisplayFormat.toDisplay("2026-12-25"))
+        assertEquals("25-12-2026", DateDisplayFormat.toDisplay("25-12-2026"))
+        assertEquals("2026-12-25", DateDisplayFormat.toIso("25-12-2026"))
+        assertEquals("2026-12-25", DateDisplayFormat.toIso("2026-12-25"))
+        assertEquals("", DateDisplayFormat.toDisplay(""))
+        assertEquals("invalid-date", DateDisplayFormat.toDisplay("invalid-date"))
+
+        val millis = DateDisplayFormat.isoToUtcMillis("2026-04-01")
+        assertEquals("2026-04-01", DateDisplayFormat.utcMillisToIso(millis))
+    }
+
+    @Test
+    fun marketDataClientBullionIncludesIndiaDutyAndGstAndAccurate1DayChange() {
+        // $3,000/oz at ₹86.00/USD => spot = (3000 * 86) / 31.1034768 = ₹8,294.89/g
+        // With 6% import duty + 3% GST (factor 1.0918) => ₹9,056.36/g
+        val spotPaise = com.example.service.MarketDataClient.computeIndiaBullionPerGramPaise(3000.0, 86.0, includeIndiaDutyAndGst = false)
+        val retailPaise = com.example.service.MarketDataClient.computeIndiaBullionPerGramPaise(3000.0, 86.0, includeIndiaDutyAndGst = true)
+        assertTrue("Expected retail ($retailPaise) > spot ($spotPaise)", retailPaise > spotPaise)
+        val ratio = retailPaise.toDouble() / spotPaise.toDouble()
+        assertEquals(com.example.service.MarketDataClient.INDIA_BULLION_FACTOR, ratio, 0.001)
+
+        // 22K should be 22/24 of 24K
+        val g22k = com.example.service.MarketDataClient.computeGold22kPerGramPaise(retailPaise)
+        assertEquals(retailPaise * (22.0 / 24.0), g22k.toDouble(), 2.0)
+
+        // 1-day change must prefer metaPreviousClose / dailyCloses over 5-day chartPreviousClose
+        val pctFromPrev = com.example.service.MarketDataClient.computeOneDayChangePct(
+            latestPrice = 102.0,
+            metaPreviousClose = 100.0,
+            dailyCloses = listOf(90.0, 95.0, 100.0, 102.0),
+            chartPreviousClose = 85.0,
+        )
+        assertEquals(2.0, pctFromPrev, 0.001)
+
+        val pctFromCloses = com.example.service.MarketDataClient.computeOneDayChangePct(
+            latestPrice = 105.0,
+            metaPreviousClose = null,
+            dailyCloses = listOf(90.0, 95.0, 100.0, 105.0),
+            chartPreviousClose = 85.0,
+        )
+        assertEquals(5.0, pctFromCloses, 0.001)
+    }
+
+    @Test
+    fun splitEngineBuildsBilingualEnglishAndHindiShareSummaries() {
+        val group = SplitGroup("g1", "Goa Trip", "tour", "Amit, Priya")
+        val expenses = listOf(SplitExpense("e1", "g1", "Hotel", 200_000L, paidBy = "Amit", date = "2026-12-10"))
+        val summary = SplitEngine.summarizeGroup(group, expenses)
+
+        val en = SplitEngine.buildShareSummaryText(group, summary, hideAmounts = false, language = "en")
+        assertTrue(en.contains("Bill Split Summary"))
+        assertTrue(en.contains("Priya pays Amit"))
+
+        val hi = SplitEngine.buildShareSummaryText(group, summary, hideAmounts = false, language = "hi")
+        assertTrue(hi.contains("बिल स्प्लिट सारांश"))
+        assertTrue(hi.contains("Priya → Amit"))
+        assertTrue(hi.contains("देंगे"))
+
+        val masked = SplitEngine.buildShareSummaryText(group, summary, hideAmounts = true, language = "hi")
+        assertTrue(masked.contains(Money.MASKED))
+        assertFalse(masked.contains("2,000"))
+    }
+
+    @Test
+    fun amountCalculatorEvaluatesExpressionsPrecedenceAndEdgeCases() {
+        assertEquals(20_500L, AmountCalculator.evaluateToPaise("120+85"))
+        assertEquals(13_500L, AmountCalculator.evaluateToPaise("45*3"))
+        assertEquals(13_500L, AmountCalculator.evaluateToPaise("45×3"))
+        assertEquals(12_500L, AmountCalculator.evaluateToPaise("500÷4"))
+        assertEquals(20_000L, AmountCalculator.evaluateToPaise("100+50*2"))
+        assertEquals(20_550L, AmountCalculator.evaluateToPaise("120.25+85.25"))
+        assertEquals(12_000L, AmountCalculator.evaluateToPaise("120+")) // ignores trailing op cleanly
+        assertEquals(null, AmountCalculator.evaluateToPaise("100/0"))
+        assertEquals(null, AmountCalculator.evaluateToPaise("10-25"))
+        assertEquals("= ₹205", AmountCalculator.formatPreview("120+85"))
+        assertEquals("= ₹205.50", AmountCalculator.formatPreview("120.25+85.25"))
+        assertEquals(null, AmountCalculator.formatPreview("205")) // plain number shows no preview
+        assertEquals("205", AmountCalculator.formatEditableRupees(20_500L))
+        assertEquals("205.5", AmountCalculator.formatEditableRupees(20_550L))
+    }
+
+    @Test
+    fun duplicateGuardDetectsExactAndNearDateDuplicatesAccurately() {
+        val existing = listOf(
+            TxRecord("t1", "2026-12-10", "expense", 45_000L, "Food", "Swiggy Order #991", "m1"),
+            TxRecord("t2", "2026-12-05", "expense", 120_000L, "Groceries", "DMart Bandra", "m1"),
+        )
+        // Exact amount + same date => duplicate even with different description
+        val sameDay = DuplicateGuard.findPotentialDuplicates(existing, 45_000L, "2026-12-10", "expense", "Lunch")
+        assertEquals(listOf("t1"), sameDay.map { it.id })
+
+        // ±1 day + overlapping merchant word => duplicate
+        val nearDaySameMerchant = DuplicateGuard.findPotentialDuplicates(existing, 45_000L, "2026-12-11", "expense", "UPI Swiggy")
+        assertEquals(listOf("t1"), nearDaySameMerchant.map { it.id })
+
+        // ±1 day + totally unrelated merchant => NOT duplicate
+        val nearDayDifferent = DuplicateGuard.findPotentialDuplicates(existing, 45_000L, "2026-12-11", "expense", "Apollo Pharmacy")
+        assertTrue(nearDayDifferent.isEmpty())
+
+        // Editing self via excludeId => NOT duplicate
+        val selfEdit = DuplicateGuard.findPotentialDuplicates(existing, 45_000L, "2026-12-10", "expense", "Swiggy", excludeId = "t1")
+        assertTrue(selfEdit.isEmpty())
+
+        // Different type (income vs expense) => NOT duplicate
+        val diffType = DuplicateGuard.findPotentialDuplicates(existing, 45_000L, "2026-12-10", "income", "Swiggy refund")
+        assertTrue(diffType.isEmpty())
+    }
+
+    @Test
+    fun autoTagRulesMatchPresetsLongestKeywordAndAppendTagWithoutDupes() {
+        val swiggyRule = AutoTagRules.matchRule("Paid to SWIGGY INSTAMART", AutoTagRules.PRESET_INDIAN_RULES)
+        assertEquals("Food", swiggyRule?.category)
+        assertEquals("UPI", swiggyRule?.paymentMethod)
+        assertEquals("delivery", swiggyRule?.tag)
+
+        val customRules = listOf(
+            AutoTagRule("r1", "uber", "Transport", "UPI", "commute"),
+            AutoTagRule("r2", "uber eats", "Food", "Card", "delivery"),
+        )
+        val longest = AutoTagRules.matchRule("Uber Eats Dinner", customRules)
+        assertEquals("r2", longest?.id)
+
+        assertEquals("DMart #grocery", AutoTagRules.appendTag("DMart", "grocery"))
+        assertEquals("DMart #grocery", AutoTagRules.appendTag("DMart #grocery", "#GROCERY"))
+    }
+
+    @Test
+    fun summaryCardSharerBuildsBilingualWhatsAppClosingSummaryWithMask() {
+        val state = HouseholdState(
+            settings = AppSettings(hideAmounts = false),
+            members = listOf(FamilyMember("m1", "Priya", "Self", 10_000_000L, 0xFF2563EBL)),
+            transactions = listOf(
+                TxRecord("1", "2026-12-01", "income", 10_000_000L, "Salary", "Salary", "m1"),
+                TxRecord("2", "2026-12-03", "expense", 2_500_000L, "Groceries", "DMart", "m1"),
+                TxRecord("3", "2026-12-05", "saving", 3_000_000L, "SIP", "Nifty SIP", "m1"),
+            ),
+        )
+        val en = com.example.service.SummaryCardSharer.buildWhatsAppSummaryText(state, "2026-12", "en")
+        assertTrue(en.contains("Super Finance"))
+        assertTrue(en.contains("Closing Summary"))
+        assertTrue(en.contains("Groceries"))
+        assertTrue(en.contains("30.0%"))
+
+        val hi = com.example.service.SummaryCardSharer.buildWhatsAppSummaryText(state, "2026-12", "hi")
+        assertTrue(hi.contains("सुपर फाइनेंस"))
+        assertTrue(hi.contains("मासिक सारांश"))
+        assertTrue(hi.contains("मुख्य उपलब्धि"))
+
+        val masked = com.example.service.SummaryCardSharer.buildWhatsAppSummaryText(
+            state.copy(settings = AppSettings(hideAmounts = true)),
+            "2026-12",
+            "en",
+        )
+        assertTrue(masked.contains(Money.MASKED))
+        assertFalse(masked.contains("25,000"))
+    }
+
+    @Test
+    fun financialYearSummaryComputesAprilToMarchTotalsAndTaxDeductions() {
+        val state = HouseholdState(
+            members = listOf(FamilyMember("m1", "Amit", "Self", Money.toPaise(100_000.0), 0xFF2563EBL)),
+            transactions = listOf(
+                TxRecord("t1", "2026-04-10", "income", Money.toPaise(100_000.0), "Salary", "April Salary", "m1"),
+                TxRecord("t2", "2026-07-15", "expense", Money.toPaise(25_000.0), "Rent & Housing", "Flat Rent", "m1", gstPaise = 0L),
+                TxRecord("t3", "2026-12-01", "saving", Money.toPaise(50_000.0), "ELSS / 80C", "PPF Deposit", "m1", taxSection = "80C"),
+                TxRecord("t4", "2027-02-10", "expense", Money.toPaise(12_000.0), "Insurance", "Health Policy", "m1", taxSection = "80D", gstPaise = Money.toPaise(1_800.0)),
+                TxRecord("t5", "2027-03-31", "saving", Money.toPaise(10_000.0), "NPS", "NPS Tier 1", "m1", taxSection = "80CCD(1B)"),
+                // Outside FY 2026-27 (must be excluded)
+                TxRecord("t6", "2026-03-31", "expense", Money.toPaise(9_999.0), "Groceries", "Prev FY", "m1"),
+                TxRecord("t7", "2027-04-01", "expense", Money.toPaise(8_888.0), "Groceries", "Next FY", "m1"),
+            ),
+        )
+        val s = com.example.service.ExportService.computeFinancialYearSummary(state, fyStartYear = 2026)
+        assertEquals("FY 2026-27", s.fyLabel)
+        assertEquals(5, s.entryCount)
+        assertEquals(Money.toPaise(100_000.0), s.incomePaise)
+        assertEquals(Money.toPaise(37_000.0), s.expensePaise)
+        assertEquals(Money.toPaise(60_000.0), s.savingsPaise)
+        assertEquals(Money.toPaise(3_000.0), s.netCashFlowPaise)
+        assertEquals(60.0, s.savingsRatePct, 0.01)
+        assertEquals(Money.toPaise(1_800.0), s.gstPaise)
+        assertEquals(Money.toPaise(50_000.0), s.section80CPaise)
+        assertEquals(Money.toPaise(12_000.0), s.section80DPaise)
+        assertEquals(Money.toPaise(10_000.0), s.section80CCD1BPaise)
+        assertEquals(Money.toPaise(25_000.0), s.hraRentPaise)
+        assertEquals("Rent & Housing", s.topCategories.first().first)
+        assertEquals(1, s.memberRows.size)
+        assertEquals("Amit", s.memberRows.first().first)
+    }
+
+    @Test
+    fun budgetRolloverCarriesUnusedPriorMonthSurplusAndNeverGoesNegative() {
+        val txs = listOf(
+            // Prior month (2026-11): Groceries underspent by ₹2,000; Dining overspent by ₹1,000; Utilities underspent by ₹1,500
+            TxRecord("p1", "2026-11-05", "expense", Money.toPaise(8_000.0), "Groceries", "DMart", "m1"),
+            TxRecord("p2", "2026-11-10", "expense", Money.toPaise(6_000.0), "Dining & Food", "Cafe", "m1"),
+            TxRecord("p3", "2026-11-15", "expense", Money.toPaise(3_500.0), "Utilities", "Power", "m1"),
+            // Current month (2026-12): Groceries spent ₹10,500 (over base ₹10k, but UNDER effective ₹12k!)
+            TxRecord("c1", "2026-12-03", "expense", Money.toPaise(10_500.0), "Groceries", "DMart", "m1"),
+            TxRecord("c2", "2026-12-08", "expense", Money.toPaise(1_000.0), "Dining & Food", "Lunch", "m1"),
+            TxRecord("c3", "2026-12-12", "expense", Money.toPaise(4_200.0), "Utilities", "Power", "m1"),
+        )
+        val budgets = listOf(
+            CategoryBudget("Groceries", Money.toPaise(10_000.0)),
+            CategoryBudget("Dining & Food", Money.toPaise(5_000.0)),
+            CategoryBudget("Utilities", Money.toPaise(5_000.0)),
+        )
+        val rolloverCats = setOf("Groceries", "Dining & Food") // Utilities NOT opted in
+        val statuses = PeriodAnalytics.categoryBudgetStatuses(
+            transactions = txs,
+            budgets = budgets,
+            yearMonth = "2026-12",
+            rolloverCategories = rolloverCats,
+        ).associateBy { it.category }
+
+        val groceries = statuses.getValue("Groceries")
+        assertEquals(Money.toPaise(2_000.0), groceries.rolloverPaise)
+        assertEquals(Money.toPaise(12_000.0), groceries.effectiveLimitPaise)
+        assertFalse(groceries.isOverBudget)
+        assertTrue(groceries.isNearLimit) // 10.5k / 12k = 87.5%
+
+        val dining = statuses.getValue("Dining & Food")
+        assertEquals(0L, dining.rolloverPaise) // never carries negative debt
+        assertEquals(Money.toPaise(5_000.0), dining.effectiveLimitPaise)
+
+        val utilities = statuses.getValue("Utilities")
+        assertEquals(0L, utilities.rolloverPaise) // rollover disabled
+        assertEquals(Money.toPaise(5_000.0), utilities.effectiveLimitPaise)
+    }
+
+    @Test
+    fun backupNudgeTriggersAt14DaysRespectsTxCountAndSnooze() {
+        val dayMs = 24L * 60L * 60L * 1000L
+        val now = 200L * dayMs
+
+        assertFalse(BackupNudgePrefs.shouldShowNudge(0L, txCount = 2, snoozedUntilMillis = 0L, nowMillis = now))
+        assertTrue(BackupNudgePrefs.shouldShowNudge(0L, txCount = 3, snoozedUntilMillis = 0L, nowMillis = now))
+        assertFalse(BackupNudgePrefs.shouldShowNudge(now - 13L * dayMs, txCount = 5, snoozedUntilMillis = 0L, nowMillis = now))
+        assertTrue(BackupNudgePrefs.shouldShowNudge(now - 14L * dayMs, txCount = 5, snoozedUntilMillis = 0L, nowMillis = now))
+        assertFalse(BackupNudgePrefs.shouldShowNudge(now - 20L * dayMs, txCount = 5, snoozedUntilMillis = now + 2L * dayMs, nowMillis = now))
+        assertTrue(BackupNudgePrefs.shouldShowNudge(now - 20L * dayMs, txCount = 5, snoozedUntilMillis = now - 1L, nowMillis = now))
+    }
+
+    @Test
+    fun alertSchedulePrefsFiltersByWindowAndCategories() {
+        val today = LocalDate.of(2027, 1, 10)
+        val bills = listOf(
+            BillDeadline("b1", "Electricity", "Utility", Money.toPaise(2_000.0), "2027-01-11", "monthly"), // 1d away
+            BillDeadline("b2", "Home Loan EMI", "EMI", Money.toPaise(25_000.0), "2027-01-12", "monthly"), // 2d away
+            BillDeadline("b3", "Far Bill", "Utility", Money.toPaise(500.0), "2027-01-20", "monthly"), // 10d away -> excluded
+            BillDeadline("b4", "Paid Bill", "Utility", Money.toPaise(800.0), "2027-01-10", "monthly", isPaid = true),
+        )
+        val recs = listOf(
+            RecurringSchedule("r1", "Salary", "income", Money.toPaise(100_000.0), "Salary", "m1", "NetBanking", dayOfMonth = 10, lastSyncedMonth = ""),
+            RecurringSchedule("r2", "Synced Rent", "expense", Money.toPaise(20_000.0), "Rent & Housing", "m1", "UPI", dayOfMonth = 10, lastSyncedMonth = "2027-01"),
+        )
+        val allOn = AlertScheduleConfig(enabled = true, daysBefore = 2, notifyBills = true, notifyEmis = true, notifyPayday = true)
+        val hits = AlertSchedulePrefs.computeUpcomingAlerts(bills, recs, today, allOn)
+        assertEquals(listOf("rec_r1_2027-01", "bill_b1", "bill_b2"), hits.map { it.id })
+
+        val noEmi = allOn.copy(notifyEmis = false)
+        assertFalse(AlertSchedulePrefs.computeUpcomingAlerts(bills, recs, today, noEmi).any { it.kind == DueAlertKind.EMI })
+
+        val disabled = allOn.copy(enabled = false)
+        assertTrue(AlertSchedulePrefs.computeUpcomingAlerts(bills, recs, today, disabled).isEmpty())
+    }
+
+    @Test
+    fun splitUpiPrefsValidatesIdsAndBuildsPayUriAndShareLinks() {
+        assertTrue(SplitUpiPrefs.isValidUpiId("amit.sharma@okaxis"))
+        assertTrue(SplitUpiPrefs.isValidUpiId("priya_1@ybl"))
+        assertFalse(SplitUpiPrefs.isValidUpiId("not-an-upi"))
+        assertFalse(SplitUpiPrefs.isValidUpiId(""))
+
+        val uri = SplitUpiPrefs.buildUpiPayUri("amit@okaxis", "Amit Sharma", 150_050L, "Goa split")
+        assertTrue(uri.startsWith("upi://pay?pa=amit@okaxis"))
+        assertTrue(uri.contains("am=1500.50"))
+        assertTrue(uri.contains("cu=INR"))
+
+        val group = SplitGroup("g1", "Goa Trip", "tour", "Amit, Priya")
+        val summary = SplitEngine.summarizeGroup(
+            group,
+            listOf(SplitExpense("e1", "g1", "Hotel", 200_000L, paidBy = "Amit", date = "2026-12-10")),
+        )
+        val enWithUpi = SplitEngine.buildShareSummaryText(group, summary, hideAmounts = false, language = "en", upiByPerson = mapOf("Amit" to "amit@okaxis"))
+        assertTrue(enWithUpi.contains("upi://pay?pa=amit@okaxis"))
+        val maskedWithUpi = SplitEngine.buildShareSummaryText(group, summary, hideAmounts = true, language = "hi", upiByPerson = mapOf("Amit" to "amit@okaxis"))
+        assertFalse(maskedWithUpi.contains("upi://pay"))
+    }
+
+    @Test
+    fun emergencyRunwayAndPaymentModeBreakdownComputeAccurately() {
+        val txs = listOf(
+            TxRecord("1", "2026-11-05", "expense", Money.toPaise(20_000.0), "Groceries", "DMart", "m1", paymentMethod = "UPI"),
+            TxRecord("2", "2026-11-06", "expense", Money.toPaise(10_000.0), "Dining & Food", "Party", "m1", paymentMethod = "Card"),
+            TxRecord("3", "2026-12-05", "expense", Money.toPaise(30_000.0), "Rent & Housing", "Rent", "m1", paymentMethod = "NetBanking"),
+            TxRecord("4", "2026-12-06", "expense", Money.toPaise(10_000.0), "Groceries", "Veg", "m1", paymentMethod = "GPay UPI"),
+            TxRecord("5", "2026-12-08", "expense", Money.toPaise(10_000.0), "Dining & Food", "Cafe", "m1", paymentMethod = "Cash"),
+        )
+        // Essential avg across Nov (20k) and Dec (40k) = 30k/mo; liquid 180k => 6.0 mo ("strong")
+        val runway = PeriodAnalytics.calculateEmergencyRunway(Money.toPaise(180_000.0), txs, "2026-12", targetMonths = 6)
+        assertEquals(Money.toPaise(30_000.0), runway.avgMonthlyEssentialPaise)
+        assertEquals(6.0, runway.monthsCovered, 0.01)
+        assertEquals("strong", runway.statusTier)
+
+        val lowRunway = PeriodAnalytics.calculateEmergencyRunway(Money.toPaise(60_000.0), txs, "2026-12", targetMonths = 6)
+        assertEquals(2.0, lowRunway.monthsCovered, 0.01)
+        assertEquals("critical", lowRunway.statusTier)
+
+        val modes = PeriodAnalytics.paymentMethodBreakdown(txs, "2026-12")
+        assertEquals(3, modes.size)
+        assertEquals("NetBanking", modes[0].mode)
+        assertEquals(0.6f, modes[0].pct, 0.01f)
+        assertTrue(modes.any { it.mode == "UPI" && it.amountPaise == Money.toPaise(10_000.0) })
+        assertTrue(modes.any { it.mode == "Cash" && it.amountPaise == Money.toPaise(10_000.0) })
     }
 }
