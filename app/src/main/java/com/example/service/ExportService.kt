@@ -106,6 +106,237 @@ object ExportService {
         return outFile
     }
 
+    data class FinancialYearSummary(
+        val fyStartYear: Int,
+        val fyLabel: String,
+        val startIso: String,
+        val endIso: String,
+        val entryCount: Int,
+        val incomePaise: Long,
+        val expensePaise: Long,
+        val savingsPaise: Long,
+        val debtPaise: Long,
+        val netCashFlowPaise: Long,
+        val savingsRatePct: Double,
+        val gstPaise: Long,
+        val section80CPaise: Long,
+        val section80DPaise: Long,
+        val section80CCD1BPaise: Long,
+        val hraRentPaise: Long,
+        val topCategories: List<Pair<String, Long>>,
+        val memberRows: List<Triple<String, Pair<Long, Long>, Long>>,
+    )
+
+    fun computeFinancialYearSummary(state: HouseholdState, fyStartYear: Int): FinancialYearSummary {
+        val fyEndYear = fyStartYear + 1
+        val shortEnd = (fyEndYear % 100).toString().padStart(2, '0')
+        val fyLabel = "FY $fyStartYear-$shortEnd"
+        val startIso = "$fyStartYear-04-01"
+        val endIso = "$fyEndYear-03-31"
+
+        val fyTxs = state.transactions
+            .filter { it.date >= startIso && it.date <= endIso }
+            .sortedBy { it.date }
+
+        val incomePaise = fyTxs.filter { it.type == TxType.INCOME.key }.sumOf { it.amountPaise }
+        val expensePaise = fyTxs.filter { it.type == TxType.EXPENSE.key }.sumOf { it.amountPaise }
+        val savingsPaise = fyTxs.filter { it.type == TxType.SAVING.key }.sumOf { it.amountPaise }
+        val debtPaise = fyTxs.filter { it.type == TxType.DEBT_PAYMENT.key }.sumOf { it.amountPaise }
+        val gstPaise = fyTxs.sumOf { it.gstPaise }
+        val netCashFlowPaise = incomePaise - expensePaise - savingsPaise - debtPaise
+        val savingsRatePct = if (incomePaise > 0L) ((savingsPaise * 100.0) / incomePaise.toDouble()) else 0.0
+
+        val sec80C = fyTxs.filter { it.taxSection.equals("80C", ignoreCase = true) }.sumOf { it.amountPaise }
+        val sec80D = fyTxs.filter { it.taxSection.equals("80D", ignoreCase = true) }.sumOf { it.amountPaise }
+        val sec80CCD1B = fyTxs.filter {
+            it.taxSection.equals("80CCD(1B)", ignoreCase = true) || it.taxSection.equals("80CCD1B", ignoreCase = true)
+        }.sumOf { it.amountPaise }
+        val hraRent = fyTxs.filter {
+            it.type == TxType.EXPENSE.key && it.category.contains("rent", ignoreCase = true)
+        }.sumOf { it.amountPaise }
+
+        val topCategories = fyTxs
+            .filter { it.type == TxType.EXPENSE.key }
+            .groupBy { it.category.ifBlank { "Other" } }
+            .mapValues { (_, list) -> list.sumOf { it.amountPaise } }
+            .entries
+            .sortedByDescending { it.value }
+            .take(12)
+            .map { it.key to it.value }
+
+        val membersById = state.members.associateBy { it.id }
+        val memberRows = state.members.map { m ->
+            val mTxs = fyTxs.filter { it.memberId == m.id }
+            val inc = mTxs.filter { it.type == TxType.INCOME.key }.sumOf { it.amountPaise }
+            val exp = mTxs.filter { it.type == TxType.EXPENSE.key }.sumOf { it.amountPaise }
+            val sav = mTxs.filter { it.type == TxType.SAVING.key }.sumOf { it.amountPaise }
+            Triple(m.name, inc to exp, sav)
+        }.filter { it.second.first > 0L || it.second.second > 0L || it.third > 0L }
+            .ifEmpty {
+                fyTxs.groupBy { it.memberId }.map { (mid, mTxs) ->
+                    val name = membersById[mid]?.name ?: mid.ifBlank { "Household" }
+                    val inc = mTxs.filter { it.type == TxType.INCOME.key }.sumOf { it.amountPaise }
+                    val exp = mTxs.filter { it.type == TxType.EXPENSE.key }.sumOf { it.amountPaise }
+                    val sav = mTxs.filter { it.type == TxType.SAVING.key }.sumOf { it.amountPaise }
+                    Triple(name, inc to exp, sav)
+                }
+            }
+
+        return FinancialYearSummary(
+            fyStartYear = fyStartYear,
+            fyLabel = fyLabel,
+            startIso = startIso,
+            endIso = endIso,
+            entryCount = fyTxs.size,
+            incomePaise = incomePaise,
+            expensePaise = expensePaise,
+            savingsPaise = savingsPaise,
+            debtPaise = debtPaise,
+            netCashFlowPaise = netCashFlowPaise,
+            savingsRatePct = savingsRatePct,
+            gstPaise = gstPaise,
+            section80CPaise = sec80C,
+            section80DPaise = sec80D,
+            section80CCD1BPaise = sec80CCD1B,
+            hraRentPaise = hraRent,
+            topCategories = topCategories,
+            memberRows = memberRows,
+        )
+    }
+
+    /**
+     * Generates a Full Indian Financial Year (1 April – 31 March) Summary PDF
+     * tailored for ITR filing & CA review.
+     */
+    fun exportFinancialYearPdf(context: Context, state: HouseholdState, fyStartYear: Int): File {
+        val summary = computeFinancialYearSummary(state, fyStartYear)
+        val shortEnd = ((fyStartYear + 1) % 100).toString().padStart(2, '0')
+        val outFile = File(exportDir(context), "SuperFinance_ITR_Summary_FY_${fyStartYear}_${shortEnd}.pdf")
+
+        val fyLabel = summary.fyLabel
+        val startIso = summary.startIso
+        val endIso = summary.endIso
+        val incomePaise = summary.incomePaise
+        val expensePaise = summary.expensePaise
+        val savingsPaise = summary.savingsPaise
+        val debtPaise = summary.debtPaise
+        val gstPaise = summary.gstPaise
+        val netCashFlowPaise = summary.netCashFlowPaise
+        val savingsRatePct = summary.savingsRatePct
+        val sec80C = summary.section80CPaise
+        val sec80D = summary.section80DPaise
+        val sec80CCD1B = summary.section80CCD1BPaise
+        val hraRent = summary.hraRentPaise
+        val topCategories = summary.topCategories
+        val memberRows = summary.memberRows
+        val entryCount = summary.entryCount
+
+        val doc = PdfDocument()
+        val titlePaint = Paint().apply { color = Color.rgb(4, 120, 87); textSize = 17f; isFakeBoldText = true }
+        val sectionPaint = Paint().apply { color = Color.rgb(15, 23, 42); textSize = 12.5f; isFakeBoldText = true }
+        val bodyPaint = Paint().apply { color = Color.rgb(51, 65, 85); textSize = 10f }
+        val boldBodyPaint = Paint().apply { color = Color.rgb(15, 23, 42); textSize = 10f; isFakeBoldText = true }
+        val mutedPaint = Paint().apply { color = Color.rgb(100, 116, 139); textSize = 9f }
+        val dividerPaint = Paint().apply { color = Color.rgb(226, 232, 240); strokeWidth = 1f }
+
+        var pageNum = 1
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+        var canvas = page.canvas
+        var y = 44f
+
+        fun ensureSpace(needed: Float) {
+            if (y + needed > 800f) {
+                doc.finishPage(page)
+                pageNum++
+                page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+                canvas = page.canvas
+                y = 44f
+            }
+        }
+
+        // Header
+        canvas.drawText("Super Finance — $fyLabel Summary (ITR / CA Prep)", 36f, y, titlePaint)
+        y += 17f
+        canvas.drawText(
+            "Period: ${DateDisplayFormat.toDisplay(startIso)} to ${DateDisplayFormat.toDisplay(endIso)}  |  Generated: ${DateDisplayFormat.toDisplay(LocalDate.now().toString())}  |  Entries: $entryCount",
+            36f,
+            y,
+            mutedPaint,
+        )
+        y += 10f
+        canvas.drawLine(36f, y, 559f, y, dividerPaint)
+        y += 20f
+
+        // 1. Annual Totals
+        ensureSpace(95f)
+        canvas.drawText("1. Annual Cash Flow Totals", 36f, y, sectionPaint); y += 16f
+        canvas.drawText("Total Income: ${Money.formatINR(incomePaise)}    |    Total Expenses: ${Money.formatINR(expensePaise)}", 36f, y, bodyPaint); y += 14f
+        canvas.drawText("Savings & SIPs: ${Money.formatINR(savingsPaise)}    |    Debt / EMI Paid: ${Money.formatINR(debtPaise)}", 36f, y, bodyPaint); y += 14f
+        canvas.drawText("Net Cash Flow: ${Money.formatINR(netCashFlowPaise)}    |    Savings Rate: ${"%.1f".format(savingsRatePct)}%", 36f, y, boldBodyPaint); y += 14f
+        canvas.drawText("Total GST Recorded on Receipts: ${Money.formatINR(gstPaise)}", 36f, y, bodyPaint); y += 22f
+
+        // 2. Tax Deductions Summary
+        ensureSpace(88f)
+        canvas.drawText("2. Tax Deductions Summary ($TAX_RULE_VERSION)", 36f, y, sectionPaint); y += 16f
+        canvas.drawText("Section 80C: ${Money.formatINR(sec80C)}  (Cap: ₹1,50,000)", 36f, y, bodyPaint); y += 14f
+        canvas.drawText("Section 80D (Health Insurance): ${Money.formatINR(sec80D)}", 36f, y, bodyPaint); y += 14f
+        canvas.drawText("Section 80CCD(1B) NPS: ${Money.formatINR(sec80CCD1B)}  (Cap: ₹50,000)", 36f, y, bodyPaint); y += 14f
+        canvas.drawText("HRA Rent Paid (Logged Rent Category): ${Money.formatINR(hraRent)}", 36f, y, bodyPaint); y += 22f
+
+        // 3. Category-wise Expense Breakdown
+        ensureSpace(40f + topCategories.size * 14f)
+        canvas.drawText("3. Expense Breakdown by Category", 36f, y, sectionPaint); y += 16f
+        if (topCategories.isEmpty()) {
+            canvas.drawText("No expense transactions recorded in $fyLabel.", 36f, y, mutedPaint); y += 16f
+        } else {
+            val expDenom = expensePaise.coerceAtLeast(1L).toDouble()
+            topCategories.forEach { (cat, amt) ->
+                ensureSpace(16f)
+                val pct = (amt * 100.0 / expDenom)
+                canvas.drawText(cat.take(32), 36f, y, bodyPaint)
+                canvas.drawText(Money.formatINR(amt), 320f, y, boldBodyPaint)
+                canvas.drawText("${"%.1f".format(pct)}%", 465f, y, mutedPaint)
+                y += 14f
+            }
+            y += 10f
+        }
+
+        // 4. Member-wise Contributions
+        ensureSpace(40f + memberRows.size * 15f)
+        canvas.drawText("4. Member-wise Annual Summary", 36f, y, sectionPaint); y += 16f
+        if (memberRows.isEmpty()) {
+            canvas.drawText("No member-tagged entries recorded in $fyLabel.", 36f, y, mutedPaint); y += 16f
+        } else {
+            memberRows.forEach { (name, incExp, sav) ->
+                ensureSpace(16f)
+                canvas.drawText(
+                    "${name.take(18)}  |  Inc: ${Money.formatINR(incExp.first)}  |  Exp: ${Money.formatINR(incExp.second)}  |  Sav: ${Money.formatINR(sav)}",
+                    36f,
+                    y,
+                    bodyPaint,
+                )
+                y += 14f
+            }
+            y += 12f
+        }
+
+        // Footer note
+        ensureSpace(30f)
+        canvas.drawLine(36f, y, 559f, y, dividerPaint)
+        y += 14f
+        canvas.drawText(
+            "Generated offline by Super Finance. Verify deduction eligibility with your Chartered Accountant before ITR filing.",
+            36f,
+            y,
+            mutedPaint,
+        )
+
+        doc.finishPage(page)
+        FileOutputStream(outFile).use { doc.writeTo(it) }
+        doc.close()
+        return outFile
+    }
+
     /**
      * Builds a genuine 12-sheet OOXML .xlsx workbook natively using ZipOutputStream.
      */

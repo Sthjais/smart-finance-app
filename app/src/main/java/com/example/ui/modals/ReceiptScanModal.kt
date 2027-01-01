@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,6 +31,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.domain.*
 import com.example.service.ReceiptOcrHelper
+import com.example.ui.components.SffDatePickerField
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDate
@@ -43,6 +46,8 @@ import java.util.UUID
 fun ReceiptScanModal(
     members: List<FamilyMember>,
     splitGroups: List<SplitGroup> = emptyList(),
+    existingTransactions: List<TxRecord> = emptyList(),
+    initialImageUri: Uri? = null,
     onDismiss: () -> Unit,
     onSave: (TxRecord) -> Unit,
     onSendToSplitGroup: ((SplitExpense) -> Unit)? = null,
@@ -88,6 +93,12 @@ fun ReceiptScanModal(
         }
     }
 
+    LaunchedEffect(initialImageUri) {
+        if (initialImageUri != null) {
+            processImageUri(initialImageUri)
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) processImageUri(uri)
     }
@@ -113,8 +124,10 @@ fun ReceiptScanModal(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -180,11 +193,11 @@ fun ReceiptScanModal(
                         modifier = Modifier.weight(0.8f),
                     )
                 }
-                OutlinedTextField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = { Text("Date (YYYY-MM-DD)") },
-                    singleLine = true,
+                SffDatePickerField(
+                    isoDate = date,
+                    onIsoDateSelected = { date = it },
+                    label = "Date (DD-MM-YYYY)",
+                    testTag = "receipt_date_picker",
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -220,6 +233,50 @@ fun ReceiptScanModal(
                     }
                 }
                 val amtPaise = Money.parseRupeesToPaise(totalText)
+                val receiptDupes = remember(existingTransactions, amtPaise, date, merchant) {
+                    if (amtPaise <= 0L || sendToSplit) emptyList()
+                    else DuplicateGuard.findPotentialDuplicates(
+                        transactions = existingTransactions,
+                        amountPaise = amtPaise,
+                        dateIso = date,
+                        type = TxType.EXPENSE.key,
+                        description = merchant,
+                    )
+                }
+                if (receiptDupes.isNotEmpty()) {
+                    val dup = receiptDupes.first()
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth().testTag("receipt_duplicate_warning"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                Icons.Default.WarningAmber,
+                                contentDescription = "Duplicate receipt warning",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Possible Duplicate Receipt",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                Text(
+                                    "Matches ${dup.description.ifBlank { dup.category }} • ${Money.formatINR(dup.amountPaise, false)} • ${DateDisplayFormat.toDisplay(dup.date)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                    }
+                }
                 Button(
                     onClick = {
                         if (amtPaise > 0L) {
@@ -261,7 +318,13 @@ fun ReceiptScanModal(
                     enabled = amtPaise > 0L,
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("scan_confirm_save_btn"),
                 ) {
-                    Text(if (sendToSplit && splitGroups.isNotEmpty() && onSendToSplitGroup != null) "Add to Bill Split Group" else "Confirm & Save Receipt")
+                    Text(
+                        when {
+                            sendToSplit && splitGroups.isNotEmpty() && onSendToSplitGroup != null -> "Add to Bill Split Group"
+                            receiptDupes.isNotEmpty() -> "Save Receipt Anyway"
+                            else -> "Confirm & Save Receipt"
+                        }
+                    )
                 }
             }
         }

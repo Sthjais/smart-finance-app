@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.UploadFile
@@ -17,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.DateDisplayFormat
 import com.example.domain.FamilyMember
 import com.example.domain.Money
 import com.example.domain.TxRecord
@@ -56,8 +59,11 @@ fun StatementImportModal(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -129,7 +135,7 @@ fun StatementImportModal(
                                 Column(Modifier.weight(1f)) {
                                     Text(row.description, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
                                     Text(
-                                        "${row.date} • ${row.category} • ${row.paymentMethod}" + if (row.isDuplicate) " • DUPLICATE" else "",
+                                        "${DateDisplayFormat.toDisplay(row.date)} • ${row.category} • ${row.paymentMethod}" + if (row.isDuplicate) " • DUPLICATE" else "",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (row.isDuplicate) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

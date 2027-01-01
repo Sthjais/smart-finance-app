@@ -266,10 +266,12 @@ data class CategoryBudgetStatus(
     val category: String,
     val spentPaise: Long,
     val limitPaise: Long,
+    val rolloverPaise: Long = 0L,
 ) {
-    val pctUsed: Float get() = if (limitPaise > 0L) spentPaise.toFloat() / limitPaise.toFloat() else 0f
-    val isOverBudget: Boolean get() = limitPaise > 0L && spentPaise > limitPaise
-    val isNearLimit: Boolean get() = limitPaise > 0L && !isOverBudget && pctUsed >= 0.8f
+    val effectiveLimitPaise: Long get() = limitPaise + rolloverPaise
+    val pctUsed: Float get() = if (effectiveLimitPaise > 0L) spentPaise.toFloat() / effectiveLimitPaise.toFloat() else 0f
+    val isOverBudget: Boolean get() = effectiveLimitPaise > 0L && spentPaise > effectiveLimitPaise
+    val isNearLimit: Boolean get() = effectiveLimitPaise > 0L && !isOverBudget && pctUsed >= 0.8f
 }
 
 object PeriodAnalytics {
@@ -302,14 +304,42 @@ object PeriodAnalytics {
         budgets: List<CategoryBudget>,
         yearMonth: String,
         memberId: String? = null,
+        rolloverCategories: Set<String> = emptySet(),
     ): List<CategoryBudgetStatus> {
-        val spentByCat = AccountingEngine.filterByMember(transactions, memberId)
+        val scoped = AccountingEngine.filterByMember(transactions, memberId)
+        val spentByCat = scoped
             .filter { it.date.startsWith(yearMonth) && it.type == TxType.EXPENSE.key }
             .groupBy { it.category }
             .mapValues { (_, l) -> l.sumOf { it.amountPaise } }
+        val prevSpentByCat = if (rolloverCategories.isEmpty()) {
+            emptyMap()
+        } else {
+            val prevYm = runCatching { YearMonth.parse(yearMonth).minusMonths(1).toString() }.getOrNull()
+            if (prevYm == null) {
+                emptyMap()
+            } else {
+                scoped
+                    .filter { it.date.startsWith(prevYm) && it.type == TxType.EXPENSE.key }
+                    .groupBy { it.category }
+                    .mapValues { (_, l) -> l.sumOf { it.amountPaise } }
+            }
+        }
         return budgets
             .filter { it.monthlyLimitPaise > 0L }
-            .map { b -> CategoryBudgetStatus(b.category, spentByCat[b.category] ?: 0L, b.monthlyLimitPaise) }
+            .map { b ->
+                val rollover = if (b.category in rolloverCategories) {
+                    val prevSpent = prevSpentByCat[b.category] ?: 0L
+                    (b.monthlyLimitPaise - prevSpent).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                CategoryBudgetStatus(
+                    category = b.category,
+                    spentPaise = spentByCat[b.category] ?: 0L,
+                    limitPaise = b.monthlyLimitPaise,
+                    rolloverPaise = rollover,
+                )
+            }
             .sortedByDescending { it.pctUsed }
     }
 
@@ -347,6 +377,93 @@ object PeriodAnalytics {
             projectedClosingPaise = currentClosingPaise - totalPending,
         )
     }
+
+    private val ESSENTIAL_CATEGORIES = setOf(
+        "groceries", "rent & housing", "utilities", "electricity", "water", "gas",
+        "healthcare", "medical", "insurance", "education", "school fees",
+        "transport & fuel", "fuel", "home loan emi", "car loan emi", "personal loan emi", "emi",
+    )
+
+    /**
+     * Estimates how many months of essential household expenses liquid cash + emergency savings cover.
+     * Averages up to the last 3 months that have expenses (falling back to all expenses if no essential tags).
+     */
+    fun calculateEmergencyRunway(
+        liquidCorpusPaise: Long,
+        transactions: List<TxRecord>,
+        activeMonth: String,
+        targetMonths: Int = 6,
+    ): EmergencyRunwayStatus {
+        val safeCorpus = liquidCorpusPaise.coerceAtLeast(0L)
+        val anchor = runCatching { YearMonth.parse(activeMonth) }.getOrElse { YearMonth.now() }
+        val monthsToCheck = (0L..2L).map { anchor.minusMonths(it).toString() }
+        val essentialsByMonth = monthsToCheck.mapNotNull { ym ->
+            val monthTxs = transactions.filter {
+                it.date.startsWith(ym) && (it.type == TxType.EXPENSE.key || it.type == TxType.DEBT_PAYMENT.key)
+            }
+            if (monthTxs.isEmpty()) null
+            else {
+                val ess = monthTxs.filter { it.category.trim().lowercase() in ESSENTIAL_CATEGORIES }.sumOf { it.amountPaise }
+                if (ess > 0L) ess else monthTxs.sumOf { it.amountPaise }
+            }
+        }
+        val avgEssential = if (essentialsByMonth.isNotEmpty()) {
+            essentialsByMonth.sum() / essentialsByMonth.size.toLong()
+        } else 0L
+        val monthsCovered = if (avgEssential > 0L) safeCorpus.toDouble() / avgEssential.toDouble() else 0.0
+        val progress = if (targetMonths > 0) (monthsCovered / targetMonths.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+        val tier = when {
+            avgEssential <= 0L -> "none"
+            monthsCovered >= targetMonths -> "strong"
+            monthsCovered >= 3.0 -> "building"
+            else -> "critical"
+        }
+        return EmergencyRunwayStatus(
+            liquidCorpusPaise = safeCorpus,
+            avgMonthlyEssentialPaise = avgEssential,
+            monthsCovered = monthsCovered,
+            targetMonths = targetMonths,
+            progressPct = progress,
+            statusTier = tier,
+        )
+    }
+
+    /**
+     * Breaks down monthly expenses by normalized payment mode (UPI, Card, Cash, NetBanking, Other).
+     */
+    fun paymentMethodBreakdown(
+        transactions: List<TxRecord>,
+        yearMonth: String,
+        memberId: String? = null,
+    ): List<PaymentModeShare> {
+        val expenses = AccountingEngine.filterByMember(transactions, memberId)
+            .filter { it.date.startsWith(yearMonth) && it.type == TxType.EXPENSE.key && it.amountPaise > 0L }
+        if (expenses.isEmpty()) return emptyList()
+        val total = expenses.sumOf { it.amountPaise }.coerceAtLeast(1L)
+        return expenses
+            .groupBy { normalizePaymentMode(it.paymentMethod) }
+            .map { (mode, list) ->
+                val sum = list.sumOf { it.amountPaise }
+                PaymentModeShare(
+                    mode = mode,
+                    amountPaise = sum,
+                    txCount = list.size,
+                    pct = (sum.toFloat() / total.toFloat()).coerceIn(0f, 1f),
+                )
+            }
+            .sortedByDescending { it.amountPaise }
+    }
+
+    private fun normalizePaymentMode(raw: String): String {
+        val lower = raw.trim().lowercase()
+        return when {
+            lower.contains("upi") || lower.contains("gpay") || lower.contains("phonepe") || lower.contains("paytm") -> "UPI"
+            lower.contains("card") || lower.contains("credit") || lower.contains("debit") -> "Card"
+            lower.contains("cash") -> "Cash"
+            lower.contains("net") || lower.contains("bank") || lower.contains("imps") || lower.contains("neft") || lower.contains("auto") -> "NetBanking"
+            else -> "Other"
+        }
+    }
 }
 
 data class CashflowForecast(
@@ -358,3 +475,18 @@ data class CashflowForecast(
     val projectedClosingPaise: Long,
 )
 
+data class EmergencyRunwayStatus(
+    val liquidCorpusPaise: Long,
+    val avgMonthlyEssentialPaise: Long,
+    val monthsCovered: Double,
+    val targetMonths: Int,
+    val progressPct: Float,
+    val statusTier: String, // "none" | "critical" | "building" | "strong"
+)
+
+data class PaymentModeShare(
+    val mode: String,
+    val amountPaise: Long,
+    val txCount: Int,
+    val pct: Float,
+)

@@ -34,6 +34,8 @@ import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.EmptyHint
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
+import com.example.ui.components.UpiQrDialog
+import com.example.ui.components.launchUpiPayIntent
 import com.example.ui.theme.LocalSffTokens
 import java.time.LocalDate
 import java.util.UUID
@@ -59,6 +61,10 @@ fun BillSplitScreen(
     }
     var showNewGroup by remember { mutableStateOf(false) }
     var showAddExpense by remember { mutableStateOf(false) }
+    var showShareLangDialog by remember { mutableStateOf(false) }
+    var showEditUpiDialog by remember { mutableStateOf(false) }
+    var qrTarget by remember { mutableStateOf<Triple<String, String, Long>?>(null) } // payee, upiId, amountPaise
+    var upiRefreshKey by remember { mutableIntStateOf(0) }
 
     val activeGroup = remember(state.splitGroups, selectedGroupId) {
         state.splitGroups.firstOrNull { it.id == selectedGroupId } ?: state.splitGroups.firstOrNull()
@@ -69,6 +75,10 @@ fun BillSplitScreen(
     }
     val summary = remember(activeGroup, groupExpenses) {
         activeGroup?.let { SplitEngine.summarizeGroup(it, groupExpenses) }
+    }
+    val upiByPerson = remember(activeGroup, upiRefreshKey) {
+        if (activeGroup == null) emptyMap()
+        else SplitUpiPrefs.getUpiMap(context, activeGroup.id, activeGroup.participants)
     }
 
     LazyColumn(
@@ -196,14 +206,7 @@ fun BillSplitScreen(
                                 )
                             }
                             IconButton(
-                                onClick = {
-                                    val text = SplitEngine.buildShareSummaryText(activeGroup, summary, hide)
-                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                        putExtra(Intent.EXTRA_TEXT, text)
-                                        type = "text/plain"
-                                    }
-                                    context.startActivity(Intent.createChooser(sendIntent, AppStrings.tr("share_summary", lang)))
-                                },
+                                onClick = { showShareLangDialog = true },
                                 modifier = Modifier.testTag("split_share_btn"),
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = AppStrings.tr("share_summary", lang), tint = extras.heroText)
@@ -280,9 +283,23 @@ fun BillSplitScreen(
                             if (lang == "hi") "सबसे आसान हिसाब चुकौती" else "Who Pays Whom",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AssistChip(
+                            onClick = { showEditUpiDialog = true },
+                            label = {
+                                Text(
+                                    if (upiByPerson.isEmpty()) "UPI IDs"
+                                    else "UPI (${upiByPerson.size})",
+                                    maxLines = 1,
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("split_edit_upi_btn"),
                         )
                         TextButton(onClick = { onDeleteGroup(activeGroup.id) }) {
-                            Text(if (lang == "hi") "ग्रुप हटाएं" else "Delete", color = extras.alert)
+                            Text(if (lang == "hi") "हटाएं" else "Delete", color = extras.alert)
                         }
                     }
 
@@ -301,47 +318,90 @@ fun BillSplitScreen(
                         }
                     } else {
                         summary.settlements.forEachIndexed { idx, s ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        "${s.from}  →  ${s.to}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text(
-                                        if (lang == "hi") "${s.from} को ${s.to} को देना है" else "${s.from} pays ${s.to}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                MoneyText(s.amountPaise, hide, color = extras.alert, fontSizeSp = 15f, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.width(8.dp))
-                                FilledTonalButton(
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onSaveExpense(
-                                            SplitExpense(
-                                                id = "set_${UUID.randomUUID().toString().take(8)}",
-                                                groupId = activeGroup.id,
-                                                title = "Settled: ${s.from} → ${s.to}",
-                                                amountPaise = s.amountPaise,
-                                                paidBy = s.from,
-                                                splitMode = "equal",
-                                                participantsCsv = s.to,
-                                                category = "Internal Transfer",
-                                                date = LocalDate.now().toString(),
-                                                isSettlement = true,
-                                            )
-                                        )
-                                    },
-                                    shape = CircleShape,
-                                    modifier = Modifier.testTag("settle_btn_$idx"),
+                            val payeeUpi = upiByPerson[s.to].orEmpty()
+                            val hasValidUpi = SplitUpiPrefs.isValidUpiId(payeeUpi)
+                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(AppStrings.tr("settle_up", lang), maxLines = 1)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "${s.from}  →  ${s.to}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            if (hasValidUpi) payeeUpi
+                                            else if (lang == "hi") "${s.from} को ${s.to} को देना है"
+                                            else "${s.from} pays ${s.to}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    MoneyText(s.amountPaise, hide, color = extras.alert, fontSizeSp = 15f, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (hasValidUpi) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val uri = SplitUpiPrefs.buildUpiPayUri(payeeUpi, s.to, s.amountPaise, "${activeGroup.name} split")
+                                                launchUpiPayIntent(context, uri, lang == "hi")
+                                            },
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("split_pay_upi_btn_$idx"),
+                                        ) {
+                                            Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (lang == "hi") "UPI पे" else "Pay UPI", maxLines = 1)
+                                        }
+                                        IconButton(
+                                            onClick = { qrTarget = Triple(s.to, payeeUpi, s.amountPaise) },
+                                            modifier = Modifier.testTag("split_qr_btn_$idx"),
+                                        ) {
+                                            Icon(Icons.Default.QrCode2, contentDescription = "Show UPI QR code", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    } else {
+                                        TextButton(
+                                            onClick = { showEditUpiDialog = true },
+                                            modifier = Modifier.testTag("split_add_upi_inline_$idx"),
+                                        ) {
+                                            Text(if (lang == "hi") "+ UPI" else "+ UPI", maxLines = 1)
+                                        }
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onSaveExpense(
+                                                SplitExpense(
+                                                    id = "set_${UUID.randomUUID().toString().take(8)}",
+                                                    groupId = activeGroup.id,
+                                                    title = "Settled: ${s.from} → ${s.to}",
+                                                    amountPaise = s.amountPaise,
+                                                    paidBy = s.from,
+                                                    splitMode = "equal",
+                                                    participantsCsv = s.to,
+                                                    category = "Internal Transfer",
+                                                    date = LocalDate.now().toString(),
+                                                    isSettlement = true,
+                                                )
+                                            )
+                                        },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("settle_btn_$idx"),
+                                    ) {
+                                        Text(AppStrings.tr("settle_up", lang), maxLines = 1)
+                                    }
                                 }
                             }
                             if (idx < summary.settlements.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -417,8 +477,8 @@ fun BillSplitScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(exp.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    if (exp.isSettlement) "${exp.date} • Settlement"
-                                    else "${exp.date} • Paid by ${exp.paidBy} • ${exp.splitMode.replaceFirstChar { it.uppercase() }}",
+                                    if (exp.isSettlement) "${DateDisplayFormat.toDisplay(exp.date)} • Settlement"
+                                    else "${DateDisplayFormat.toDisplay(exp.date)} • Paid by ${exp.paidBy} • ${exp.splitMode.replaceFirstChar { it.uppercase() }}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -452,7 +512,10 @@ fun BillSplitScreen(
             onDismissRequest = { showNewGroup = false },
             title = { Text(if (lang == "hi") "नया बिल स्प्लिट ग्रुप / टूर" else "New Split Group / Tour") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -610,6 +673,120 @@ fun BillSplitScreen(
                 ) { Text(AppStrings.tr("save", lang)) }
             },
             dismissButton = { TextButton(onClick = { showAddExpense = false }) { Text(AppStrings.tr("cancel", lang)) } },
+        )
+    }
+
+    if (showShareLangDialog && activeGroup != null && summary != null) {
+        fun launchShare(shareLang: String) {
+            val text = SplitEngine.buildShareSummaryText(activeGroup, summary, hide, shareLang, upiByPerson)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                putExtra(Intent.EXTRA_TEXT, text)
+                type = "text/plain"
+            }
+            val chooserTitle = if (shareLang == "hi") "बिल स्प्लिट सारांश साझा करें" else "Share Split Summary"
+            context.startActivity(Intent.createChooser(sendIntent, chooserTitle))
+            showShareLangDialog = false
+        }
+        AlertDialog(
+            onDismissRequest = { showShareLangDialog = false },
+            title = { Text(if (lang == "hi") "शेयर भाषा चुनें" else "Choose Share Language") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (lang == "hi") "ग्रुप टूर / बिल स्प्लिट सारांश किस भाषा में भेजना है?"
+                        else "Send this Trip / Bill Split summary in English or Hindi:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = { launchShare("en") },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("split_share_en_btn"),
+                    ) {
+                        Text("Share in English")
+                    }
+                    OutlinedButton(
+                        onClick = { launchShare("hi") },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("split_share_hi_btn"),
+                    ) {
+                        Text("हिन्दी में साझा करें (Hindi)")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showShareLangDialog = false }) { Text(AppStrings.tr("cancel", lang)) }
+            },
+        )
+    }
+
+    if (showEditUpiDialog && activeGroup != null) {
+        val draftMap = remember(activeGroup.id, upiRefreshKey) {
+            mutableStateMapOf<String, String>().apply {
+                activeGroup.participants.forEach { p -> put(p, upiByPerson[p].orEmpty()) }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showEditUpiDialog = false },
+            title = { Text(if (lang == "hi") "सदस्य UPI IDs" else "Member UPI IDs", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        if (lang == "hi") "वैकल्पिक — शेयर और QR में सीधा UPI लिंक जुड़ जाएगा।"
+                        else "Optional — adds direct Pay UPI links & QR codes to settlements.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    activeGroup.participants.forEach { person ->
+                        val valStr = draftMap[person].orEmpty()
+                        val isBad = valStr.isNotBlank() && !SplitUpiPrefs.isValidUpiId(valStr)
+                        OutlinedTextField(
+                            value = valStr,
+                            onValueChange = { draftMap[person] = it },
+                            label = { Text(person) },
+                            placeholder = { Text("name@upi") },
+                            isError = isBad,
+                            supportingText = if (isBad) {
+                                { Text(if (lang == "hi") "मान्य UPI ID लिखें (जैसे abc@okaxis)" else "Enter valid UPI ID (e.g. name@okaxis)") }
+                            } else null,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("split_upi_input_$person"),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = draftMap.toMap().filterValues { it.isBlank() || SplitUpiPrefs.isValidUpiId(it) }
+                        SplitUpiPrefs.saveUpiMap(context, activeGroup.id, cleaned)
+                        upiRefreshKey += 1
+                        showEditUpiDialog = false
+                    },
+                    modifier = Modifier.testTag("split_upi_save_btn"),
+                ) {
+                    Text(AppStrings.tr("save", lang))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditUpiDialog = false }) { Text(AppStrings.tr("cancel", lang)) }
+            },
+        )
+    }
+
+    qrTarget?.let { (payee, upiId, amtPaise) ->
+        UpiQrDialog(
+            payeeName = payee,
+            upiId = upiId,
+            amountPaise = amtPaise,
+            note = "${activeGroup?.name ?: "Trip"} split",
+            hideAmounts = hide,
+            language = lang,
+            onDismiss = { qrTarget = null },
         )
     }
 }

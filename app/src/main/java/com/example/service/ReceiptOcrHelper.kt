@@ -135,4 +135,63 @@ object ReceiptOcrHelper {
 
         return ParsedReceipt(merchant, date, totalPaise, gstPaise, category, rawText)
     }
+
+    data class ReceiptStorageStats(
+        val count: Int,
+        val totalBytes: Long,
+    )
+
+    private fun receiptDirs(context: Context): List<File> = listOf(
+        File(context.filesDir, "receipts"),
+        File(context.cacheDir, "receipts"),
+    )
+
+    fun getStorageStats(context: Context): ReceiptStorageStats {
+        var count = 0
+        var bytes = 0L
+        receiptDirs(context).forEach { dir ->
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { file ->
+                    if (file.isFile) {
+                        count++
+                        bytes += file.length()
+                    }
+                }
+            }
+        }
+        return ReceiptStorageStats(count = count, totalBytes = bytes)
+    }
+
+    /**
+     * Deletes cached/compressed receipt photos without removing any ledger entries.
+     * When [olderThanDays] is null, deletes all receipt photos; otherwise only files
+     * older than the cutoff timestamp.
+     * Returns Pair(deletedCount, freedBytes).
+     */
+    fun cleanupReceipts(
+        context: Context,
+        olderThanDays: Int? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Pair<Int, Long> {
+        val cutoff = olderThanDays?.let { nowMillis - it.toLong() * 24L * 60L * 60L * 1000L }
+        var deletedCount = 0
+        var freedBytes = 0L
+        receiptDirs(context).forEach { dir ->
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { file ->
+                    if (file.isFile) {
+                        val shouldDelete = cutoff == null || file.lastModified() < cutoff
+                        if (shouldDelete) {
+                            val size = file.length()
+                            if (file.delete()) {
+                                deletedCount++
+                                freedBytes += size
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return deletedCount to freedBytes
+    }
 }

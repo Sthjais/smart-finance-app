@@ -2,6 +2,8 @@ package com.example
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
@@ -16,6 +18,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -27,9 +30,15 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -42,10 +51,13 @@ import com.example.domain.AppStrings
 import com.example.domain.TxRecord
 import com.example.domain.VoiceCommandParser
 import com.example.service.BiometricHelper
+import com.example.service.StatementParser
 import com.example.ui.FinanceViewModel
 import com.example.ui.MainTab
 import com.example.ui.MoreScreen
 import com.example.ui.components.AppLockScreen
+import com.example.ui.components.CoachMarkPrefs
+import com.example.ui.components.ScreenCoachMarkBanner
 import com.example.ui.modals.GlobalSearchDialog
 import com.example.ui.modals.MonthlyClosingDialog
 import com.example.ui.modals.ReceiptScanModal
@@ -53,14 +65,18 @@ import com.example.ui.modals.StatementImportModal
 import com.example.ui.modals.TransactionModal
 import com.example.ui.screens.*
 import com.example.ui.screens.more.*
+import com.example.ui.theme.LocalSffTokens
 import com.example.ui.theme.SmartFamilyFinanceTheme
 import com.example.widget.SafeSpendWidgetProvider
 
 class MainActivity : FragmentActivity() {
     private val viewModel: FinanceViewModel by viewModels()
     private val quickAddTrigger = mutableIntStateOf(0)
+    private val quickAddMethodState = mutableStateOf<String?>(null)
     private val voiceAddTrigger = mutableIntStateOf(0)
     private val scanReceiptTrigger = mutableIntStateOf(0)
+    private val sharedTextState = mutableStateOf<String?>(null)
+    private val sharedImageUriState = mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,8 +95,11 @@ class MainActivity : FragmentActivity() {
             val pendingCategoryFilter by viewModel.pendingCategoryFilter.collectAsStateWithLifecycle()
             val needsOnboarding by viewModel.needsOnboarding.collectAsStateWithLifecycle()
             val quickAddCount by quickAddTrigger
+            val quickAddMethod by quickAddMethodState
             val voiceAddCount by voiceAddTrigger
             val scanReceiptCount by scanReceiptTrigger
+            val incomingSharedText by sharedTextState
+            val incomingSharedImage by sharedImageUriState
 
             var previewPalette by remember { mutableStateOf<String?>(null) }
             var previewDark by remember { mutableStateOf<Boolean?>(null) }
@@ -166,8 +185,14 @@ class MainActivity : FragmentActivity() {
                             darkTheme = darkTheme,
                             bannerMessage = banner?.message,
                             quickAddCount = quickAddCount,
+                            quickAddMethod = quickAddMethod,
+                            onConsumeQuickAddMethod = { quickAddMethodState.value = null },
                             voiceAddCount = voiceAddCount,
                             scanReceiptCount = scanReceiptCount,
+                            incomingSharedText = incomingSharedText,
+                            onConsumeSharedText = { sharedTextState.value = null },
+                            incomingSharedImage = incomingSharedImage,
+                            onConsumeSharedImage = { sharedImageUriState.value = null },
                             unlockedMemberIds = unlockedMemberIds,
                             pendingCategoryFilter = pendingCategoryFilter,
                         )
@@ -240,6 +265,9 @@ class MainActivity : FragmentActivity() {
         if (intent == null) return
         if (intent.getBooleanExtra(SafeSpendWidgetProvider.EXTRA_QUICK_ADD, false)) {
             intent.removeExtra(SafeSpendWidgetProvider.EXTRA_QUICK_ADD)
+            val method = intent.getStringExtra(SafeSpendWidgetProvider.EXTRA_QUICK_METHOD)
+            intent.removeExtra(SafeSpendWidgetProvider.EXTRA_QUICK_METHOD)
+            quickAddMethodState.value = method
             quickAddTrigger.intValue += 1
         }
         when (intent.action) {
@@ -254,6 +282,30 @@ class MainActivity : FragmentActivity() {
             "com.aistudio.smartfamilyfinance.ACTION_SCAN_RECEIPT" -> {
                 intent.action = null
                 scanReceiptTrigger.intValue += 1
+            }
+            Intent.ACTION_SEND -> {
+                val mime = intent.type.orEmpty()
+                when {
+                    mime.startsWith("text/") -> {
+                        val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                        if (!shared.isNullOrBlank()) {
+                            sharedTextState.value = shared
+                        }
+                        intent.action = null
+                    }
+                    mime.startsWith("image/") -> {
+                        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                        }
+                        if (uri != null) {
+                            sharedImageUriState.value = uri
+                        }
+                        intent.action = null
+                    }
+                }
             }
         }
     }
@@ -283,13 +335,22 @@ private fun SmartFamilyFinanceShell(
     darkTheme: Boolean,
     bannerMessage: String?,
     quickAddCount: Int,
+    quickAddMethod: String?,
+    onConsumeQuickAddMethod: () -> Unit,
     voiceAddCount: Int,
     scanReceiptCount: Int,
+    incomingSharedText: String?,
+    onConsumeSharedText: () -> Unit,
+    incomingSharedImage: Uri?,
+    onConsumeSharedImage: () -> Unit,
     unlockedMemberIds: Set<String>,
     pendingCategoryFilter: String?,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val extras = LocalSffTokens.current
     val lang = state.settings.language
+    val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val undoQueue = remember { mutableStateListOf<TxRecord>() }
@@ -297,10 +358,13 @@ private fun SmartFamilyFinanceShell(
 
     var showTxModal by remember { mutableStateOf(false) }
     var editingTx by remember { mutableStateOf<TxRecord?>(null) }
+    var txMethodOverride by remember { mutableStateOf<String?>(null) }
     var showReceiptScan by remember { mutableStateOf(false) }
+    var sharedReceiptUri by remember { mutableStateOf<Uri?>(null) }
     var showSmsImport by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var closingLeftoverPaise by remember { mutableStateOf<Long?>(null) }
+    var coachReplayNonce by remember { mutableIntStateOf(0) }
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -339,6 +403,8 @@ private fun SmartFamilyFinanceShell(
     LaunchedEffect(quickAddCount) {
         if (quickAddCount > 0) {
             editingTx = null
+            txMethodOverride = quickAddMethod
+            onConsumeQuickAddMethod()
             showTxModal = true
         }
     }
@@ -351,7 +417,40 @@ private fun SmartFamilyFinanceShell(
 
     LaunchedEffect(scanReceiptCount) {
         if (scanReceiptCount > 0) {
+            sharedReceiptUri = null
             showReceiptScan = true
+        }
+    }
+
+    LaunchedEffect(incomingSharedText) {
+        val text = incomingSharedText
+        if (!text.isNullOrBlank()) {
+            val memberId = state.settings.selectedMemberId ?: state.members.firstOrNull()?.id.orEmpty()
+            val fromSms = StatementParser.parseSmsBlock(text, emptyList()).firstOrNull { it.amountPaise > 0L }
+            val prefill = fromSms?.toTxRecord(memberId)
+                ?: VoiceCommandParser.parse(text, memberId)
+                ?: TxRecord(
+                    id = java.util.UUID.randomUUID().toString(),
+                    date = java.time.LocalDate.now().toString(),
+                    type = com.example.domain.TxType.EXPENSE.key,
+                    amountPaise = 0L,
+                    category = "Other",
+                    description = text.take(80),
+                    memberId = memberId,
+                    paymentMethod = "UPI",
+                )
+            editingTx = prefill
+            showTxModal = true
+            onConsumeSharedText()
+        }
+    }
+
+    LaunchedEffect(incomingSharedImage) {
+        val uri = incomingSharedImage
+        if (uri != null) {
+            sharedReceiptUri = uri
+            showReceiptScan = true
+            onConsumeSharedImage()
         }
     }
 
@@ -408,10 +507,69 @@ private fun SmartFamilyFinanceShell(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 700.dp
 
+        if (extras.isGlass) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val baseTop = if (extras.isDark) Color(0xFF040B18) else Color(0xFFD6E8FF)
+                val baseMid = if (extras.isDark) Color(0xFF09162B) else Color(0xFFE7F2FF)
+                val baseBottom = if (extras.isDark) Color(0xFF0B1F3A) else Color(0xFFE3F7F4)
+                drawRect(
+                    brush = Brush.verticalGradient(listOf(baseTop, baseMid, baseBottom)),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF06B6D4).copy(alpha = if (extras.isDark) 0.42f else 0.40f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.14f, size.height * 0.10f),
+                        radius = size.width * 0.78f,
+                    ),
+                    center = Offset(size.width * 0.14f, size.height * 0.10f),
+                    radius = size.width * 0.78f,
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF6366F1).copy(alpha = if (extras.isDark) 0.38f else 0.32f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.92f, size.height * 0.38f),
+                        radius = size.width * 0.74f,
+                    ),
+                    center = Offset(size.width * 0.92f, size.height * 0.38f),
+                    radius = size.width * 0.74f,
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF10B981).copy(alpha = if (extras.isDark) 0.30f else 0.28f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.86f),
+                        radius = size.width * 0.68f,
+                    ),
+                    center = Offset(size.width * 0.22f, size.height * 0.86f),
+                    radius = size.width * 0.68f,
+                )
+            }
+        }
+
         Scaffold(
+            containerColor = if (extras.isGlass) Color.Transparent else MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
+                    colors = if (extras.isGlass) {
+                        TopAppBarDefaults.topAppBarColors(
+                            containerColor = (if (extras.isDark) Color(0xFF0A162B) else Color(0xFFF6FAFF)).copy(alpha = if (extras.isDark) 0.78f else 0.74f),
+                            titleContentColor = MaterialTheme.colorScheme.onSurface,
+                            navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                            actionIconContentColor = MaterialTheme.colorScheme.onSurface,
+                        )
+                    } else {
+                        TopAppBarDefaults.topAppBarColors()
+                    },
                     title = {
                         Text(
                             headerTitle,
@@ -446,6 +604,23 @@ private fun SmartFamilyFinanceShell(
                                 contentDescription = "Toggle amount privacy mask",
                             )
                         }
+                        TextButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val nextLang = if (lang == "hi") "en" else "hi"
+                                viewModel.updateSettings { it.copy(language = nextLang) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("lang_toggle_btn"),
+                        ) {
+                            Text(
+                                text = if (lang == "hi") "EN" else "हिं",
+                                fontWeight = FontWeight.Bold,
+                                color = if (extras.isGlass && extras.isDark) Color(0xFF7DD3FC) else MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         IconButton(
                             onClick = { viewModel.toggleDarkMode(!darkTheme) },
                             modifier = Modifier.testTag("theme_toggle_btn"),
@@ -473,7 +648,14 @@ private fun SmartFamilyFinanceShell(
             },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar {
+                    NavigationBar(
+                        containerColor = if (extras.isGlass) {
+                            (if (extras.isDark) Color(0xFF0A162B) else Color(0xFFF6FAFF)).copy(alpha = if (extras.isDark) 0.82f else 0.76f)
+                        } else {
+                            NavigationBarDefaults.containerColor
+                        },
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ) {
                         tabs.forEach { meta ->
                             val selected = tab == meta.tab
                             NavigationBarItem(
@@ -506,7 +688,14 @@ private fun SmartFamilyFinanceShell(
                     .padding(innerPadding),
             ) {
                 if (useRail) {
-                    NavigationRail {
+                    NavigationRail(
+                        containerColor = if (extras.isGlass) {
+                            (if (extras.isDark) Color(0xFF0A162B) else Color(0xFFF6FAFF)).copy(alpha = if (extras.isDark) 0.82f else 0.76f)
+                        } else {
+                            NavigationRailDefaults.ContainerColor
+                        },
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ) {
                         tabs.forEach { meta ->
                             val selected = tab == meta.tab
                             NavigationRailItem(
@@ -519,15 +708,23 @@ private fun SmartFamilyFinanceShell(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    AnimatedContent(
-                        targetState = tab to moreScreen,
-                        transitionSpec = {
-                            (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 16 })
-                                .togetherWith(fadeOut(tween(140)))
-                        },
-                        label = "screen_transition",
-                    ) { (currentTab, currentMore) ->
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    when {
+                        tab == MainTab.HOME -> ScreenCoachMarkBanner("home", CoachMarkPrefs.homeTips, lang, coachReplayNonce)
+                        tab == MainTab.TRANSACTIONS -> ScreenCoachMarkBanner("ledger", CoachMarkPrefs.ledgerTips, lang, coachReplayNonce)
+                        tab == MainTab.BUDGET -> ScreenCoachMarkBanner("budget", CoachMarkPrefs.budgetTips, lang, coachReplayNonce)
+                        tab == MainTab.SAVINGS -> ScreenCoachMarkBanner("savings", CoachMarkPrefs.savingsTips, lang, coachReplayNonce)
+                        tab == MainTab.MORE && moreScreen == MoreScreen.HUB -> ScreenCoachMarkBanner("more", CoachMarkPrefs.moreTips, lang, coachReplayNonce)
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        AnimatedContent(
+                            targetState = tab to moreScreen,
+                            transitionSpec = {
+                                (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 16 })
+                                    .togetherWith(fadeOut(tween(140)))
+                            },
+                            label = "screen_transition",
+                        ) { (currentTab, currentMore) ->
                         when (currentTab) {
                             MainTab.HOME -> HomeScreen(
                                 state = state,
@@ -554,6 +751,10 @@ private fun SmartFamilyFinanceShell(
                                     editingTx = prefill
                                     showTxModal = true
                                 },
+                                onConfirmRecurring = viewModel::confirmRecurringEntry,
+                                onSkipRecurring = viewModel::skipRecurringForMonth,
+                                onMarkBillPaid = viewModel::markBillPaid,
+                                onOpenSettings = { viewModel.openMoreScreen(MoreScreen.SETTINGS) },
                             )
                             MainTab.TRANSACTIONS -> TransactionsScreen(
                                 state = state,
@@ -585,6 +786,22 @@ private fun SmartFamilyFinanceShell(
                                         }
                                     }
                                 },
+                                onDeleteBulkWithUndo = { txs ->
+                                    viewModel.deleteTransactionsBulk(txs.map { it.id }.toSet())
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = if (lang == "hi") "${txs.size} लेनदेन हटाए गए" else "Deleted ${txs.size} entries",
+                                            actionLabel = AppStrings.tr("undo", lang),
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                        if (res == SnackbarResult.ActionPerformed) {
+                                            viewModel.restoreTransactionsBulk(txs)
+                                        }
+                                    }
+                                },
+                                onBulkChangeCategory = viewModel::updateTransactionsBulkCategory,
+                                onBulkAddTag = viewModel::addTagToTransactionsBulk,
                                 onDuplicateTx = viewModel::repeatTransactionToday,
                                 onOpenReceiptScan = { showReceiptScan = true },
                                 onOpenSmsImport = { showSmsImport = true },
@@ -649,7 +866,9 @@ private fun SmartFamilyFinanceShell(
                                 MoreScreen.CALENDAR -> CalendarScreen(
                                     state = state,
                                     onSaveBill = viewModel::saveBillDeadline,
-                                    onMarkPaid = viewModel::markBillPaid,
+                                    onMarkPaid = { bill, amt, paidDate, logLedger ->
+                                        viewModel.markBillPaid(bill, amt, paidDate, logLedger)
+                                    },
                                     onDeleteBill = viewModel::deleteBillDeadline,
                                     onAddSubscriptionBill = viewModel::addSubscriptionToBillCalendar,
                                 )
@@ -662,7 +881,11 @@ private fun SmartFamilyFinanceShell(
                                 MoreScreen.FREEDOM -> FreedomFireScreen(state)
                                 MoreScreen.INSIGHTS -> InsightsScreen(state, activeMonth, viewModel::setInsightStatus)
                                 MoreScreen.REPORTS_EXPORT -> ReportsExportScreen(state) { kind ->
-                                    viewModel.exportAndShare(context, kind)
+                                    when (kind) {
+                                        "whatsapp_en" -> com.example.service.SummaryCardSharer.shareWhatsAppSummary(context, state, activeMonth, "en")
+                                        "whatsapp_hi" -> com.example.service.SummaryCardSharer.shareWhatsAppSummary(context, state, activeMonth, "hi")
+                                        else -> viewModel.exportAndShare(context, kind)
+                                    }
                                 }
                                 MoreScreen.USER_GUIDE -> UserGuideScreen()
                                 MoreScreen.SETTINGS -> SettingsScreen(
@@ -680,9 +903,15 @@ private fun SmartFamilyFinanceShell(
                                     onRunAutoBackupNow = { viewModel.runAutoBackupNow(context) },
                                     onResetSampleData = viewModel::resetSampleData,
                                     onFreshStartWipe = viewModel::wipeAllDataFreshStart,
+                                    onReplayTour = {
+                                        CoachMarkPrefs.resetAll(context)
+                                        coachReplayNonce += 1
+                                        viewModel.selectTab(MainTab.HOME)
+                                    },
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -693,13 +922,36 @@ private fun SmartFamilyFinanceShell(
         TransactionModal(
             members = state.members,
             customCategories = state.customCategories,
+            existingTransactions = state.transactions,
             initial = editingTx,
+            initialPaymentMethodOverride = txMethodOverride,
             language = lang,
             onAddCustomCategory = viewModel::saveCustomCategory,
-            onDismiss = { showTxModal = false },
+            onDismiss = {
+                txMethodOverride = null
+                showTxModal = false
+            },
             onSave = { tx ->
                 viewModel.saveTransaction(tx)
+                txMethodOverride = null
                 showTxModal = false
+                val txYm = tx.date.take(7)
+                if (txYm.length == 7 && txYm != activeMonth) {
+                    val displayDate = com.example.domain.DateDisplayFormat.toDisplay(tx.date)
+                    val displayYm = "${txYm.drop(5)}-${txYm.take(4)}"
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val res = snackbarHostState.showSnackbar(
+                            message = if (lang == "hi") "$displayDate में सहेजा गया" else "Saved in $displayDate",
+                            actionLabel = if (lang == "hi") "महीना देखें" else "View $displayYm",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            viewModel.setActiveMonth(txYm)
+                            viewModel.selectTab(MainTab.TRANSACTIONS)
+                        }
+                    }
+                }
             },
         )
     }
@@ -708,13 +960,37 @@ private fun SmartFamilyFinanceShell(
         ReceiptScanModal(
             members = state.members,
             splitGroups = state.splitGroups,
-            onDismiss = { showReceiptScan = false },
+            existingTransactions = state.transactions,
+            initialImageUri = sharedReceiptUri,
+            onDismiss = {
+                sharedReceiptUri = null
+                showReceiptScan = false
+            },
             onSave = { tx ->
                 viewModel.saveTransaction(tx)
+                sharedReceiptUri = null
                 showReceiptScan = false
+                val txYm = tx.date.take(7)
+                if (txYm.length == 7 && txYm != activeMonth) {
+                    val displayDate = com.example.domain.DateDisplayFormat.toDisplay(tx.date)
+                    val displayYm = "${txYm.drop(5)}-${txYm.take(4)}"
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val res = snackbarHostState.showSnackbar(
+                            message = if (lang == "hi") "$displayDate में सहेजा गया" else "Saved in $displayDate",
+                            actionLabel = if (lang == "hi") "महीना देखें" else "View $displayYm",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            viewModel.setActiveMonth(txYm)
+                            viewModel.selectTab(MainTab.TRANSACTIONS)
+                        }
+                    }
+                }
             },
             onSendToSplitGroup = { exp ->
                 viewModel.saveSplitExpense(exp)
+                sharedReceiptUri = null
                 showReceiptScan = false
                 viewModel.openMoreScreen(MoreScreen.BILL_SPLIT)
             },
@@ -766,6 +1042,24 @@ private fun SmartFamilyFinanceShell(
                 closingLeftoverPaise = null
                 viewModel.openMoreScreen(MoreScreen.DEBT)
             },
+            onShareWhatsAppEn = {
+                com.example.service.SummaryCardSharer.shareWhatsAppSummary(context, state, activeMonth, "en")
+            },
+            onShareWhatsAppHi = {
+                com.example.service.SummaryCardSharer.shareWhatsAppSummary(context, state, activeMonth, "hi")
+            },
+            onSharePngCard = {
+                viewModel.exportAndShare(context, "summary_card")
+            },
+        )
+    }
+
+    pendingRestore?.let { pending ->
+        com.example.ui.components.BackupRestorePreviewDialog(
+            preview = pending.preview,
+            language = lang,
+            onConfirm = { viewModel.confirmPendingRestore(context) },
+            onDismiss = viewModel::dismissPendingRestore,
         )
     }
 

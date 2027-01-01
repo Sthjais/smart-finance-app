@@ -86,6 +86,15 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     private val _needsOnboarding = MutableStateFlow<Boolean?>(null)
     val needsOnboarding: StateFlow<Boolean?> = _needsOnboarding.asStateFlow()
 
+    data class PendingRestore(
+        val preview: BackupRestorePreview,
+        val targetState: HouseholdState,
+        val extras: BackupExtras,
+    )
+
+    private val _pendingRestore = MutableStateFlow<PendingRestore?>(null)
+    val pendingRestore: StateFlow<PendingRestore?> = _pendingRestore.asStateFlow()
+
     private var hasAttemptedOpenSync = false
     private var hasAttemptedAutoBackup = false
     private var hasCheckedInitialLock = false
@@ -114,6 +123,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                         hasAttemptedAutoBackup = true
                         runAutoBackupNow(getApplication(), silent = true)
                     }
+                    com.example.service.MorningAlertScheduler.syncSchedule(getApplication())
                 }
                 pushWidgetUpdate(s)
             }
@@ -145,14 +155,24 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: error("Could not read backup file")
                 val plain = if (!passphrase.isNullOrBlank()) CryptoBackup.decryptJson(raw, passphrase) else raw
-                SyncEngine.parseStateFromJson(plain, state.value.settings)
+                val restoredState = SyncEngine.parseStateFromJson(plain, state.value.settings)
+                val extras = SyncEngine.parseBackupExtras(plain)
+                restoredState to extras
             }
         }
-        res.onSuccess { restored ->
+        res.onSuccess { (restored, extras) ->
             repo.replaceState(restored)
+            extras.autoTagRules?.let { AutoTagRulePrefs.saveRules(context, it) }
+            extras.smartDefaultsJson?.let { SmartDefaultsPrefs.importFromJson(context, it) }
+            extras.rolloverCategoriesJson?.let { BudgetRolloverPrefs.importFromJson(context, it) }
+            extras.splitUpiJson?.let { SplitUpiPrefs.importFromJson(context, it) }
+            extras.alertScheduleJson?.let {
+                AlertSchedulePrefs.importFromJson(context, it)
+                com.example.service.MorningAlertScheduler.syncSchedule(context)
+            }
             repo.log("Onboarding Restore", "Restored ${restored.transactions.size} transactions & settings")
             _needsOnboarding.value = false
-            showMessage("Restored ${restored.transactions.size} entries and settings!")
+            showMessage("Restored ${restored.transactions.size} entries, rules and settings!")
         }.onFailure {
             showMessage(
                 if (!passphrase.isNullOrBlank()) "Wrong passphrase or invalid encrypted backup"
@@ -171,7 +191,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         val nw = AccountingEngine.calculateNetWorth(s)
         val incBase = maxOf(cf.incomePaise, s.settings.planningIncomeOverridePaise, expected)
         val rest = incBase - cf.expensePaise - cf.savingsPaise - cf.debtPaymentPaise
-        val key = "${cf.safeToSpendPerDayPaise}|$rest|${nw.totalSavingsPaise}|${s.settings.hideAmounts}"
+        val todayStr = LocalDate.now().toString()
+        val todaySpent = s.transactions
+            .filter { it.type == TxType.EXPENSE.key && it.date == todayStr }
+            .sumOf { it.amountPaise }
+        val key = "${cf.safeToSpendPerDayPaise}|$rest|${nw.totalSavingsPaise}|$todaySpent|${s.settings.hideAmounts}"
         if (key != lastWidgetKey) {
             lastWidgetKey = key
             SafeSpendWidgetProvider.updateCacheAndWidgets(
@@ -180,6 +204,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 restIncomePaise = rest,
                 totalSavedPaise = nw.totalSavingsPaise,
                 hideAmounts = s.settings.hideAmounts,
+                todaySpentPaise = todaySpent,
             )
             // Keep current-month Net Worth snapshot fresh
             viewModelScope.launch {
@@ -276,6 +301,12 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         _activeMonth.value = cur.plusMonths(delta).toString()
     }
 
+    fun setActiveMonth(yearMonth: String) {
+        if (runCatching { YearMonth.parse(yearMonth) }.isSuccess) {
+            _activeMonth.value = yearMonth
+        }
+    }
+
     fun clearBanner() {
         _banner.value = null
     }
@@ -336,8 +367,54 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun restoreTransaction(tx: TxRecord) = viewModelScope.launch {
-        repo.upsertTransaction(tx)
+        repo.upsertTransaction(tx.copy(updatedAt = System.currentTimeMillis()))
         showMessage("Restored: ${tx.description.ifBlank { tx.category }}")
+    }
+
+    fun deleteTransactionsBulk(ids: Set<String>) = viewModelScope.launch {
+        ids.forEach { repo.deleteTransaction(it) }
+    }
+
+    fun restoreTransactionsBulk(txs: List<TxRecord>) = viewModelScope.launch {
+        if (txs.isEmpty()) return@launch
+        val now = System.currentTimeMillis()
+        repo.upsertTransactions(txs.map { it.copy(updatedAt = now) }, "Undo Delete")
+        showMessage("Restored ${txs.size} entries")
+    }
+
+    fun updateTransactionsBulkCategory(ids: Set<String>, category: String) = viewModelScope.launch {
+        val trimmed = category.trim()
+        if (ids.isEmpty() || trimmed.isBlank()) return@launch
+        val now = System.currentTimeMillis()
+        val updated = state.value.transactions
+            .filter { it.id in ids }
+            .map { it.copy(category = trimmed, updatedAt = now) }
+        if (updated.isNotEmpty()) {
+            repo.upsertTransactions(updated, "Bulk Category")
+            showMessage("Updated ${updated.size} entries → $trimmed")
+        }
+    }
+
+    fun addTagToTransactionsBulk(ids: Set<String>, rawTag: String) = viewModelScope.launch {
+        val clean = rawTag.trim().removePrefix("#").trim()
+        if (ids.isEmpty() || clean.isBlank()) return@launch
+        val now = System.currentTimeMillis()
+        val updated = state.value.transactions
+            .filter { it.id in ids }
+            .map { tx ->
+                val list = tx.tags.split(",")
+                    .map { it.trim().removePrefix("#") }
+                    .filter { it.isNotBlank() }
+                    .toMutableList()
+                if (list.none { it.equals(clean, ignoreCase = true) }) {
+                    list.add(clean)
+                }
+                tx.copy(tags = list.joinToString(", "), updatedAt = now)
+            }
+        if (updated.isNotEmpty()) {
+            repo.upsertTransactions(updated, "Bulk Tag")
+            showMessage("Added #$clean to ${updated.size} entries")
+        }
     }
 
     fun repeatTransactionToday(tx: TxRecord) = viewModelScope.launch {
@@ -357,12 +434,23 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         val s = state.value
         val budget = s.categoryBudgets.firstOrNull { it.category.equals(tx.category, ignoreCase = true) } ?: return
         if (budget.monthlyLimitPaise <= 0L) return
+        val rolloverCats = BudgetRolloverPrefs.getEnabledCategories(getApplication())
+        val prevSpent = if (budget.category in rolloverCats) {
+            val prevYm = runCatching { YearMonth.parse(ym).minusMonths(1).toString() }.getOrNull()
+            if (prevYm != null) {
+                s.transactions
+                    .filter { it.date.startsWith(prevYm) && it.type == TxType.EXPENSE.key && it.category.equals(tx.category, ignoreCase = true) }
+                    .sumOf { it.amountPaise }
+            } else 0L
+        } else 0L
+        val rolloverBonus = if (budget.category in rolloverCats) (budget.monthlyLimitPaise - prevSpent).coerceAtLeast(0L) else 0L
+        val effectiveLimit = budget.monthlyLimitPaise + rolloverBonus
         val currentSpent = s.transactions
             .filter { it.date.startsWith(ym) && it.type == TxType.EXPENSE.key && it.category.equals(tx.category, ignoreCase = true) }
             .sumOf { it.amountPaise }
         val totalWithNew = if (s.transactions.any { it.id == tx.id }) currentSpent else currentSpent + tx.amountPaise
-        val pct = ((totalWithNew.toDouble() / budget.monthlyLimitPaise.toDouble()) * 100.0).toInt()
-        val isOver = totalWithNew > budget.monthlyLimitPaise
+        val pct = ((totalWithNew.toDouble() / effectiveLimit.toDouble()) * 100.0).toInt()
+        val isOver = totalWithNew > effectiveLimit
         if (pct >= 80 || isOver) {
             ReminderHelper.postBudgetAlertIfNeeded(
                 context = getApplication(),
@@ -430,6 +518,36 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             added++
         }
         showMessage(if (added > 0) "Synced $added recurring entries for $ym" else "Recurring entries already synced for $ym")
+    }
+
+    fun confirmRecurringEntry(
+        schedule: RecurringSchedule,
+        actualAmountPaise: Long = schedule.amountPaise,
+        dateIso: String = LocalDate.now().toString(),
+    ) = viewModelScope.launch {
+        val ym = dateIso.take(7).ifBlank { YearMonth.now().toString() }
+        val amount = actualAmountPaise.coerceAtLeast(0L)
+        if (amount > 0L) {
+            repo.upsertTransaction(
+                TxRecord(
+                    id = "rec_${schedule.id}_$ym",
+                    date = dateIso,
+                    type = schedule.type,
+                    amountPaise = amount,
+                    category = schedule.category,
+                    description = "${schedule.title} (Confirmed)",
+                    memberId = schedule.memberId.ifBlank { state.value.members.firstOrNull()?.id.orEmpty() },
+                    paymentMethod = schedule.paymentMethod,
+                )
+            )
+        }
+        repo.updateRecurring(schedule.copy(lastSyncedMonth = ym))
+        showMessage("Confirmed ${schedule.title} (${Money.formatINRCompact(amount, state.value.settings.hideAmounts)})")
+    }
+
+    fun skipRecurringForMonth(schedule: RecurringSchedule, yearMonth: String = YearMonth.now().toString()) = viewModelScope.launch {
+        repo.updateRecurring(schedule.copy(lastSyncedMonth = yearMonth))
+        showMessage("Skipped ${schedule.title} for $yearMonth")
     }
 
     // Members
@@ -510,13 +628,19 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun markBillPaid(bill: BillDeadline) = viewModelScope.launch {
-        val todayStr = LocalDate.now().toString()
+    fun markBillPaid(
+        bill: BillDeadline,
+        actualAmountPaise: Long = bill.amountPaise,
+        paidDateIso: String = LocalDate.now().toString(),
+        logToLedger: Boolean = true,
+    ) = viewModelScope.launch {
+        val effectiveDate = paidDateIso.trim().ifBlank { LocalDate.now().toString() }
+        val effectiveAmount = actualAmountPaise.coerceAtLeast(0L)
         val currentState = state.value
         val postedNotes = mutableListOf<String>()
 
-        // 1. Auto-post matching transaction to Ledger when amount > 0
-        if (bill.amountPaise > 0L) {
+        // 1. Auto-post matching transaction to Ledger when opted in and amount > 0
+        if (logToLedger && effectiveAmount > 0L) {
             val txType = when (bill.category) {
                 "EMI", "Credit Card" -> TxType.DEBT_PAYMENT.key
                 "PPF/80C" -> TxType.SAVING.key
@@ -533,10 +657,10 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             val memberId = bill.memberId ?: currentState.members.firstOrNull()?.id.orEmpty()
             repo.upsertTransaction(
                 TxRecord(
-                    id = "bill_${bill.id}_$todayStr",
-                    date = todayStr,
+                    id = "bill_${bill.id}_$effectiveDate",
+                    date = effectiveDate,
                     type = txType,
-                    amountPaise = bill.amountPaise,
+                    amountPaise = effectiveAmount,
                     category = txCategory,
                     description = "${bill.title} (Auto-posted)",
                     memberId = memberId,
@@ -544,18 +668,18 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                     taxSection = if (bill.category == "PPF/80C") "80C" else if (bill.category == "Insurance") "80D" else "",
                 )
             )
-            postedNotes.add("logged ${Money.formatINR(bill.amountPaise, currentState.settings.hideAmounts)}")
+            postedNotes.add("logged ${Money.formatINR(effectiveAmount, currentState.settings.hideAmounts)}")
         }
 
         // 2. If EMI bill matches an active loan, reduce principal balance & pending EMIs
-        if (bill.category == "EMI") {
+        if (logToLedger && effectiveAmount > 0L && bill.category == "EMI") {
             val matched = currentState.loans.firstOrNull {
                 bill.title.contains(it.name, true) || it.name.contains(bill.title.replace(" EMI", ""), true) || it.emiPaise == bill.amountPaise
             }
             if (matched != null && matched.remainingPaise > 0L) {
                 val monthlyRate = matched.annualInterestPct / 12.0 / 100.0
                 val interestPart = (matched.remainingPaise * monthlyRate).roundToLong()
-                val principalReduction = max(0L, bill.amountPaise - interestPart).coerceAtMost(matched.remainingPaise)
+                val principalReduction = max(0L, effectiveAmount - interestPart).coerceAtMost(matched.remainingPaise)
                 val updated = matched.copy(
                     remainingPaise = (matched.remainingPaise - principalReduction).coerceAtLeast(0L),
                     tenureMonthsRemaining = (matched.tenureMonthsRemaining - 1).coerceAtLeast(0),
@@ -568,11 +692,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
         // 3. Advance recurring due date or mark once-off paid
         if (bill.recurrence == "once") {
-            repo.upsertBillDeadline(bill.copy(isPaid = true, paidDate = todayStr))
+            repo.upsertBillDeadline(bill.copy(isPaid = true, paidDate = effectiveDate))
         } else {
             val nextDue = AccountingEngine.advanceDueDate(bill.dueDate, bill.recurrence)
-            repo.upsertBillDeadline(bill.copy(dueDate = nextDue, isPaid = false, paidDate = todayStr))
-            postedNotes.add("next due $nextDue")
+            repo.upsertBillDeadline(bill.copy(dueDate = nextDue, isPaid = false, paidDate = effectiveDate))
+            postedNotes.add("next due ${DateDisplayFormat.toDisplay(nextDue)}")
         }
         showMessage("Paid ${bill.title}" + if (postedNotes.isNotEmpty()) " (${postedNotes.joinToString(", ")})" else "")
     }
@@ -628,10 +752,27 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                     )
                     "sync" -> {
                         val file = File(File(context.cacheDir, "exports").apply { mkdirs() }, "SFF_SyncBundle_${LocalDate.now()}.json")
-                        file.writeText(SyncEngine.exportStateToJson(current), Charsets.UTF_8)
+                        val rules = AutoTagRulePrefs.loadRules(context)
+                        val defaults = SmartDefaultsPrefs.exportToJson(context)
+                        val rollovers = BudgetRolloverPrefs.exportToJson(context)
+                        val splitUpis = SplitUpiPrefs.exportToJson(context)
+                        val alertCfg = AlertSchedulePrefs.exportToJson(context)
+                        file.writeText(SyncEngine.exportStateToJson(current, rules, defaults, rollovers, splitUpis, alertCfg), Charsets.UTF_8)
                         Triple(file, "application/json", "Share Multi-Device Sync Bundle")
                     }
-                    else -> error("Unknown export")
+                    else -> {
+                        if (kind.startsWith("fy_pdf:")) {
+                            val fyStart = kind.removePrefix("fy_pdf:").toIntOrNull() ?: SafAutoBackup.currentFyStartYear()
+                            val shortEnd = ((fyStart + 1) % 100).toString().padStart(2, '0')
+                            Triple(
+                                ExportService.exportFinancialYearPdf(context, current, fyStart),
+                                "application/pdf",
+                                "Share FY $fyStart-$shortEnd ITR Summary PDF",
+                            )
+                        } else {
+                            error("Unknown export")
+                        }
+                    }
                 }
             }
         }
@@ -640,6 +781,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             repo.log("Exported $kind", file.name)
             if (kind == "sync") {
                 repo.updateSettings(state.value.settings.copy(lastBackupAtMillis = System.currentTimeMillis()))
+                BackupNudgePrefs.clearSnooze(context)
             }
         }.onFailure {
             showMessage("Export failed: ${it.message}", isError = true)
@@ -650,7 +792,12 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         val current = state.value
         val res = withContext(Dispatchers.IO) {
             runCatching {
-                val plain = SyncEngine.exportStateToJson(current)
+                val rules = AutoTagRulePrefs.loadRules(context)
+                val defaults = SmartDefaultsPrefs.exportToJson(context)
+                val rollovers = BudgetRolloverPrefs.exportToJson(context)
+                val splitUpis = SplitUpiPrefs.exportToJson(context)
+                val alertCfg = AlertSchedulePrefs.exportToJson(context)
+                val plain = SyncEngine.exportStateToJson(current, rules, defaults, rollovers, splitUpis, alertCfg)
                 val encrypted = CryptoBackup.encryptJson(plain, passphrase)
                 val file = File(File(context.cacheDir, "exports").apply { mkdirs() }, "SFF_EncryptedBackup_${LocalDate.now()}.json")
                 file.writeText(encrypted, Charsets.UTF_8)
@@ -660,6 +807,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         res.onSuccess { file ->
             ExportService.shareFile(context, file, "application/json", "Save AES-256-GCM Encrypted Backup")
             repo.updateSettings(state.value.settings.copy(lastBackupAtMillis = System.currentTimeMillis()))
+            BackupNudgePrefs.clearSnooze(context)
             repo.log("Encrypted Backup", "AES-256-GCM backup created")
             showMessage("Encrypted backup ready to save")
         }.onFailure {
@@ -689,6 +837,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         }
         res.onSuccess { summary ->
             repo.updateSettings(state.value.settings.copy(lastBackupAtMillis = System.currentTimeMillis()))
+            BackupNudgePrefs.clearSnooze(context)
             repo.log("SAF Auto-Backup", summary)
             if (!silent) showMessage("Saved auto-backup: $summary")
         }.onFailure {
@@ -766,19 +915,59 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         showMessage("Tagged ${Money.formatINRCompact(amountPaise, state.value.settings.hideAmounts)} as Emergency Buffer")
     }
 
+    fun dismissPendingRestore() {
+        _pendingRestore.value = null
+    }
+
+    fun confirmPendingRestore(context: Context) = viewModelScope.launch {
+        val pending = _pendingRestore.value ?: return@launch
+        _pendingRestore.value = null
+        repo.replaceState(pending.targetState)
+        if (pending.preview.isFullReplace) {
+            pending.extras.autoTagRules?.let { AutoTagRulePrefs.saveRules(context, it) }
+            pending.extras.smartDefaultsJson?.let { SmartDefaultsPrefs.importFromJson(context, it) }
+            pending.extras.rolloverCategoriesJson?.let { BudgetRolloverPrefs.importFromJson(context, it) }
+            pending.extras.splitUpiJson?.let { SplitUpiPrefs.importFromJson(context, it) }
+            pending.extras.alertScheduleJson?.let {
+                AlertSchedulePrefs.importFromJson(context, it)
+                com.example.service.MorningAlertScheduler.syncSchedule(context)
+            }
+            repo.log("Encrypted Restore", "Restored ${pending.preview.addedTransactions} transactions")
+            showMessage("Restored ${pending.preview.addedTransactions} transactions from backup")
+        } else {
+            pending.extras.autoTagRules?.let { incomingRules ->
+                val localRules = AutoTagRulePrefs.loadRules(context)
+                val existingKeywords = localRules.map { it.keyword.trim().lowercase() }.toSet()
+                val newRules = incomingRules.filterNot { it.keyword.trim().lowercase() in existingKeywords }
+                if (newRules.isNotEmpty()) AutoTagRulePrefs.saveRules(context, localRules + newRules)
+            }
+            pending.extras.smartDefaultsJson?.let { SmartDefaultsPrefs.importFromJson(context, it) }
+            pending.extras.rolloverCategoriesJson?.let { BudgetRolloverPrefs.importFromJson(context, it) }
+            pending.extras.splitUpiJson?.let { SplitUpiPrefs.importFromJson(context, it) }
+            pending.extras.alertScheduleJson?.let {
+                AlertSchedulePrefs.importFromJson(context, it)
+                com.example.service.MorningAlertScheduler.syncSchedule(context)
+            }
+            repo.log("Multi-Device Merge", "Added ${pending.preview.addedTransactions}, skipped ${pending.preview.skippedDuplicates} duplicates")
+            showMessage("Merged! Added ${pending.preview.addedTransactions} tx, skipped ${pending.preview.skippedDuplicates} duplicates")
+        }
+    }
+
     fun importEncryptedBackup(context: Context, uri: Uri, passphrase: String) = viewModelScope.launch {
+        val local = state.value
         val res = withContext(Dispatchers.IO) {
             runCatching {
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: error("Could not read file")
                 val plain = CryptoBackup.decryptJson(raw, passphrase)
-                SyncEngine.parseStateFromJson(plain, state.value.settings)
+                val restored = SyncEngine.parseStateFromJson(plain, local.settings)
+                val extras = SyncEngine.parseBackupExtras(plain)
+                val preview = SyncEngine.buildRestorePreview(local, restored, extras, isFullReplace = true)
+                PendingRestore(preview = preview, targetState = restored, extras = extras)
             }
         }
-        res.onSuccess { restored ->
-            repo.replaceState(restored)
-            repo.log("Encrypted Restore", "Restored ${restored.transactions.size} transactions")
-            showMessage("Restored ${restored.transactions.size} transactions from backup")
+        res.onSuccess { pending ->
+            _pendingRestore.value = pending
         }.onFailure {
             showMessage("Wrong passphrase or invalid backup file", isError = true)
         }
@@ -791,13 +980,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: error("Could not read bundle")
                 val incoming = SyncEngine.parseStateFromJson(raw, local.settings)
-                SyncEngine.mergeStates(local, incoming)
+                val extras = SyncEngine.parseBackupExtras(raw)
+                val report = SyncEngine.mergeStates(local, incoming)
+                val preview = SyncEngine.buildRestorePreview(local, incoming, extras, isFullReplace = false)
+                PendingRestore(preview = preview, targetState = report.mergedState, extras = extras)
             }
         }
-        res.onSuccess { report ->
-            repo.replaceState(report.mergedState)
-            repo.log("Multi-Device Merge", "Added ${report.addedTransactions}, skipped ${report.skippedDuplicates} duplicates")
-            showMessage("Merged! Added ${report.addedTransactions} tx, skipped ${report.skippedDuplicates} duplicates")
+        res.onSuccess { pending ->
+            _pendingRestore.value = pending
         }.onFailure {
             showMessage("Invalid Sync Bundle JSON", isError = true)
         }

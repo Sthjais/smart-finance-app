@@ -10,23 +10,28 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.domain.*
+import com.example.ui.components.SffDatePickerField
 import java.time.LocalDate
 import java.util.UUID
 
@@ -35,15 +40,26 @@ import java.util.UUID
 fun TransactionModal(
     members: List<FamilyMember>,
     customCategories: List<CustomCategory> = emptyList(),
+    existingTransactions: List<TxRecord> = emptyList(),
+    autoTagRules: List<AutoTagRule> = emptyList(),
     initial: TxRecord? = null,
+    initialPaymentMethodOverride: String? = null,
     language: String = "en",
     onAddCustomCategory: (name: String, type: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onSave: (TxRecord) -> Unit,
 ) {
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val isBrandNew = initial == null
+    val isEditingExisting = initial != null && initial.amountPaise > 0L && existingTransactions.any { it.id == initial.id }
+
     var type by remember { mutableStateOf(initial?.type ?: TxType.EXPENSE.key) }
-    var amountText by remember { mutableStateOf(initial?.let { "%.2f".format(Money.fromPaise(it.amountPaise)) } ?: "") }
+    var amountText by remember {
+        mutableStateOf(
+            initial?.takeIf { it.amountPaise > 0L }?.let { AmountCalculator.formatEditableRupees(it.amountPaise) } ?: ""
+        )
+    }
     val categoriesForType = remember(type, customCategories) {
         val base = when (type) {
             TxType.INCOME.key -> INCOME_CATEGORIES
@@ -60,14 +76,91 @@ fun TransactionModal(
     LaunchedEffect(type) {
         if (category !in categoriesForType) category = categoriesForType.first()
     }
+
+    val smartInitialDefaults = remember {
+        if (isBrandNew) SmartDefaultsPrefs.getDefaults(context, category) else (null to null)
+    }
     var description by remember { mutableStateOf(initial?.description ?: "") }
     var date by remember { mutableStateOf(initial?.date ?: LocalDate.now().toString()) }
-    var memberId by remember { mutableStateOf(initial?.memberId ?: members.firstOrNull()?.id.orEmpty()) }
+    var memberId by remember {
+        val fallback = members.firstOrNull()?.id.orEmpty()
+        val remembered = smartInitialDefaults.second?.takeIf { rid -> members.any { it.id == rid } }
+        mutableStateOf(initial?.memberId?.takeIf { it.isNotBlank() } ?: remembered ?: fallback)
+    }
     var toMemberId by remember { mutableStateOf(initial?.toMemberId ?: members.getOrNull(1)?.id ?: members.firstOrNull()?.id.orEmpty()) }
-    var paymentMethod by remember { mutableStateOf(initial?.paymentMethod ?: "UPI") }
+    var paymentMethod by remember {
+        mutableStateOf(
+            initialPaymentMethodOverride?.takeIf { it.isNotBlank() }
+                ?: initial?.paymentMethod?.takeIf { it.isNotBlank() }
+                ?: smartInitialDefaults.first?.takeIf { it in PAYMENT_METHODS }
+                ?: "UPI"
+        )
+    }
     var tagsText by remember { mutableStateOf(initial?.tags ?: "") }
     var taxSection by remember { mutableStateOf(initial?.taxSection ?: "") }
-    var gstText by remember { mutableStateOf(initial?.gstPaise?.takeIf { it > 0 }?.let { "%.2f".format(Money.fromPaise(it)) } ?: "") }
+    var gstText by remember { mutableStateOf(initial?.gstPaise?.takeIf { it > 0 }?.let { AmountCalculator.formatEditableRupees(it) } ?: "") }
+
+    // Track manual edits so Smart Defaults & Auto-Tag Rules never clobber user intent
+    var manualCategory by remember { mutableStateOf(isEditingExisting) }
+    var manualMethod by remember { mutableStateOf(!initialPaymentMethodOverride.isNullOrBlank() || isEditingExisting) }
+    var manualMember by remember { mutableStateOf(isEditingExisting) }
+    var matchedRule by remember { mutableStateOf<AutoTagRule?>(null) }
+    var showDuplicateConfirm by remember { mutableStateOf(false) }
+    var pendingSaveTx by remember { mutableStateOf<TxRecord?>(null) }
+
+    val activeRules = remember(autoTagRules, context) {
+        if (autoTagRules.isNotEmpty()) autoTagRules else AutoTagRulePrefs.loadRules(context)
+    }
+
+    // Apply Auto-Tag rule live as description changes
+    LaunchedEffect(description, type) {
+        if (isEditingExisting || type != TxType.EXPENSE.key) {
+            matchedRule = null
+            return@LaunchedEffect
+        }
+        val rule = AutoTagRules.matchRule(description, activeRules)
+        matchedRule = rule
+        if (rule != null) {
+            if (!manualCategory && rule.category.isNotBlank()) {
+                val matchedCat = categoriesForType.firstOrNull { it.equals(rule.category, ignoreCase = true) }
+                    ?: categoriesForType.firstOrNull { it.contains(rule.category, ignoreCase = true) }
+                    ?: rule.category
+                if (matchedCat in categoriesForType) {
+                    category = matchedCat
+                }
+            }
+            if (!manualMethod && !rule.paymentMethod.isNullOrBlank() && rule.paymentMethod in PAYMENT_METHODS) {
+                paymentMethod = rule.paymentMethod
+            }
+            if (!rule.tag.isNullOrBlank()) {
+                val existingTags = tagsText.split(",").map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
+                if (existingTags.none { it.equals(rule.tag, ignoreCase = true) }) {
+                    tagsText = (existingTags + rule.tag.removePrefix("#")).joinToString(", ")
+                }
+            }
+        }
+    }
+
+    val liveExprPreview = remember(amountText) { AmountCalculator.formatPreview(amountText) }
+    val paise = remember(amountText) {
+        if (AmountCalculator.isExpression(amountText)) {
+            AmountCalculator.evaluateToPaise(amountText) ?: 0L
+        } else {
+            Money.parseRupeesToPaise(amountText)
+        }
+    }
+
+    val potentialDuplicates = remember(existingTransactions, paise, date, type, description, initial?.id) {
+        if (isEditingExisting || paise <= 0L) emptyList()
+        else DuplicateGuard.findPotentialDuplicates(
+            transactions = existingTransactions,
+            amountPaise = paise,
+            dateIso = date,
+            type = type,
+            description = description,
+            excludeId = initial?.id,
+        )
+    }
 
     val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -75,12 +168,44 @@ fun TransactionModal(
             val parsed = VoiceCommandParser.parse(spoken, memberId)
             if (parsed != null) {
                 type = parsed.type
-                amountText = "%.2f".format(Money.fromPaise(parsed.amountPaise))
+                amountText = AmountCalculator.formatEditableRupees(parsed.amountPaise)
                 category = parsed.category
                 description = parsed.description
                 paymentMethod = parsed.paymentMethod
+                manualCategory = true
+                manualMethod = true
             }
         }
+    }
+
+    fun buildTxToSave(): TxRecord {
+        val normalizedTags = tagsText.split(",")
+            .map { it.trim().removePrefix("#") }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(", ")
+        return TxRecord(
+            id = initial?.id ?: UUID.randomUUID().toString(),
+            date = date.trim().ifBlank { LocalDate.now().toString() },
+            type = type,
+            amountPaise = paise,
+            category = category,
+            description = description.trim().ifBlank { category },
+            memberId = memberId.ifBlank { members.firstOrNull()?.id.orEmpty() },
+            toMemberId = if (type == TxType.TRANSFER.key) toMemberId else null,
+            paymentMethod = paymentMethod,
+            tags = normalizedTags,
+            receiptPath = initial?.receiptPath,
+            gstPaise = Money.parseRupeesToPaise(gstText),
+            taxSection = if (type == TxType.TRANSFER.key) "" else taxSection,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun finalizeSave(tx: TxRecord) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        SmartDefaultsPrefs.recordChoice(context, tx.category, tx.paymentMethod, tx.memberId)
+        onSave(tx)
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -88,8 +213,10 @@ fun TransactionModal(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -131,9 +258,19 @@ fun TransactionModal(
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
-                    label = { Text("Amount (₹)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    label = { Text(if (language == "hi") "राशि (₹) या गणना (120+85)" else "Amount (₹) or e.g. 120+85") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                     singleLine = true,
+                    supportingText = if (liveExprPreview != null) {
+                        {
+                            Text(
+                                liveExprPreview,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("tx_calc_preview"),
+                            )
+                        }
+                    } else null,
                     modifier = Modifier.weight(1f).testTag("tx_amount_input"),
                 )
                 FilledTonalIconButton(
@@ -158,20 +295,113 @@ fun TransactionModal(
                 }
             }
 
+            // Quick Calculator Operator Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("+", "-", "×", "÷").forEach { op ->
+                    FilledTonalButton(
+                        onClick = {
+                            if (amountText.isNotBlank()) {
+                                val trimmed = amountText.trimEnd()
+                                amountText = if (trimmed.lastOrNull() in setOf('+', '-', '*', '/', '×', '÷')) {
+                                    trimmed.dropLast(1) + op
+                                } else {
+                                    trimmed + op
+                                }
+                            }
+                        },
+                        contentPadding = PaddingValues(0.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("tx_calc_op_$op"),
+                    ) {
+                        Text(op, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Button(
+                    onClick = {
+                        val evaluated = AmountCalculator.evaluateToPaise(amountText)
+                        if (evaluated != null) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            amountText = AmountCalculator.formatEditableRupees(evaluated)
+                        }
+                    },
+                    enabled = AmountCalculator.isExpression(amountText) && AmountCalculator.evaluateToPaise(amountText) != null,
+                    contentPadding = PaddingValues(0.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("tx_calc_equals"),
+                ) {
+                    Text("=", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (potentialDuplicates.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth().testTag("tx_duplicate_warning"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.WarningAmber,
+                            contentDescription = "Duplicate warning",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            val match = potentialDuplicates.first()
+                            Text(
+                                if (language == "hi") "संभावित डुप्लिकेट एंट्री मिली" else "Possible Duplicate Found",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Text(
+                                "${match.description.ifBlank { match.category }} • ${Money.formatINR(match.amountPaise, false)} • ${DateDisplayFormat.toDisplay(match.date)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = description,
                 onValueChange = { description = it },
-                label = { Text("Description / Merchant") },
+                label = { Text(if (language == "hi") "विवरण / दुकान" else "Description / Merchant") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("tx_desc_input"),
             )
 
+            matchedRule?.let { rule ->
+                AssistChip(
+                    onClick = {},
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = {
+                        Text(
+                            if (language == "hi") "नियम लागू: '${rule.keyword}' → ${rule.category}"
+                            else "Rule matched: '${rule.keyword}' → ${rule.category}",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                    modifier = Modifier.testTag("tx_rule_matched_chip"),
+                )
+            }
+
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = { Text("Date (YYYY-MM-DD)") },
-                    singleLine = true,
+                SffDatePickerField(
+                    isoDate = date,
+                    onIsoDateSelected = { date = it },
+                    label = if (language == "hi") "तिथि (DD-MM-YYYY)" else "Date (DD-MM-YYYY)",
+                    confirmLabel = AppStrings.tr("save", language),
+                    cancelLabel = AppStrings.tr("cancel", language),
+                    testTag = "tx_date_picker",
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
@@ -209,7 +439,15 @@ fun TransactionModal(
                 items(categoriesForType) { cat ->
                     FilterChip(
                         selected = category == cat,
-                        onClick = { category = cat },
+                        onClick = {
+                            category = cat
+                            manualCategory = true
+                            if (isBrandNew && !manualMethod && !manualMember) {
+                                val (defMethod, defMember) = SmartDefaultsPrefs.getDefaults(context, cat)
+                                if (defMethod != null && defMethod in PAYMENT_METHODS) paymentMethod = defMethod
+                                if (defMember != null && members.any { it.id == defMember }) memberId = defMember
+                            }
+                        },
                         label = { Text(AppStrings.categoryLabel(cat, language)) },
                         shape = CircleShape,
                     )
@@ -248,7 +486,15 @@ fun TransactionModal(
             Text(if (type == TxType.TRANSFER.key) (if (language == "hi") "किस सदस्य से" else "From Member") else (if (language == "hi") "परिवार का सदस्य" else "Family Member"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(members) { m ->
-                    FilterChip(selected = memberId == m.id, onClick = { memberId = m.id }, label = { Text(m.name.substringBefore(" ")) }, shape = CircleShape)
+                    FilterChip(
+                        selected = memberId == m.id,
+                        onClick = {
+                            memberId = m.id
+                            manualMember = true
+                        },
+                        label = { Text(m.name.substringBefore(" ")) },
+                        shape = CircleShape,
+                    )
                 }
             }
 
@@ -264,7 +510,15 @@ fun TransactionModal(
             Text(if (language == "hi") "भुगतान माध्यम" else "Payment Method", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(PAYMENT_METHODS) { pm ->
-                    FilterChip(selected = paymentMethod == pm, onClick = { paymentMethod = pm }, label = { Text(pm) }, shape = CircleShape)
+                    FilterChip(
+                        selected = paymentMethod == pm,
+                        onClick = {
+                            paymentMethod = pm
+                            manualMethod = true
+                        },
+                        label = { Text(pm) },
+                        shape = CircleShape,
+                    )
                 }
             }
 
@@ -277,43 +531,70 @@ fun TransactionModal(
                 }
             }
 
-            val paise = Money.parseRupeesToPaise(amountText)
             Button(
                 onClick = {
                     if (paise > 0L) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        val normalizedTags = tagsText.split(",")
-                            .map { it.trim().removePrefix("#") }
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .joinToString(", ")
-                        onSave(
-                            TxRecord(
-                                id = initial?.id ?: UUID.randomUUID().toString(),
-                                date = date.trim().ifBlank { LocalDate.now().toString() },
-                                type = type,
-                                amountPaise = paise,
-                                category = category,
-                                description = description.trim().ifBlank { category },
-                                memberId = memberId.ifBlank { members.firstOrNull()?.id.orEmpty() },
-                                toMemberId = if (type == TxType.TRANSFER.key) toMemberId else null,
-                                paymentMethod = paymentMethod,
-                                tags = normalizedTags,
-                                receiptPath = initial?.receiptPath,
-                                gstPaise = Money.parseRupeesToPaise(gstText),
-                                taxSection = if (type == TxType.TRANSFER.key) "" else taxSection,
-                                updatedAt = System.currentTimeMillis(),
-                            )
-                        )
+                        val candidate = buildTxToSave()
+                        if (potentialDuplicates.isNotEmpty()) {
+                            pendingSaveTx = candidate
+                            showDuplicateConfirm = true
+                        } else {
+                            finalizeSave(candidate)
+                        }
                     }
                 },
                 enabled = paise > 0L,
                 shape = CircleShape,
                 modifier = Modifier.fillMaxWidth().height(50.dp).testTag("tx_save_button"),
             ) {
-                Text(AppStrings.tr("save", language), fontWeight = FontWeight.Bold)
+                Text(
+                    if (potentialDuplicates.isNotEmpty()) {
+                        if (language == "hi") "फिर भी सहेजें" else "Save Anyway"
+                    } else {
+                        AppStrings.tr("save", language)
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
+    }
+
+    if (showDuplicateConfirm && pendingSaveTx != null) {
+        val dup = potentialDuplicates.firstOrNull()
+        AlertDialog(
+            onDismissRequest = { showDuplicateConfirm = false },
+            icon = { Icon(Icons.Default.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text(if (language == "hi") "डुप्लिकेट एंट्री हो सकती है" else "Duplicate Entry Warning") },
+            text = {
+                Text(
+                    if (dup != null) {
+                        if (language == "hi") {
+                            "इसी राशि और तिथि की एंट्री पहले से मौजूद है:\n${dup.description.ifBlank { dup.category }} • ${Money.formatINR(dup.amountPaise, false)} • ${DateDisplayFormat.toDisplay(dup.date)}\n\nक्या आप फिर भी इसे सहेजना चाहते हैं?"
+                        } else {
+                            "A matching transaction already exists:\n${dup.description.ifBlank { dup.category }} • ${Money.formatINR(dup.amountPaise, false)} • ${DateDisplayFormat.toDisplay(dup.date)}\n\nSave this entry anyway?"
+                        }
+                    } else {
+                        "Save this entry anyway?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDuplicateConfirm = false
+                        pendingSaveTx?.let { finalizeSave(it) }
+                    },
+                    modifier = Modifier.testTag("tx_duplicate_save_anyway_btn"),
+                ) {
+                    Text(if (language == "hi") "फिर भी सहेजें" else "Save Anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDuplicateConfirm = false }) {
+                    Text(AppStrings.tr("cancel", language))
+                }
+            },
+        )
     }
 
     if (showNewCatDialog) {
@@ -337,6 +618,7 @@ fun TransactionModal(
                         val trimmed = catName.trim()
                         onAddCustomCategory(trimmed, type)
                         category = trimmed
+                        manualCategory = true
                         showNewCatDialog = false
                     },
                     modifier = Modifier.testTag("save_custom_cat_btn"),

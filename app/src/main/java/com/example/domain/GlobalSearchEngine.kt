@@ -35,7 +35,8 @@ object GlobalSearchEngine {
                     tx.category.lowercase().contains(q) ||
                     tx.paymentMethod.lowercase().contains(q) ||
                     tx.tags.lowercase().contains(q) ||
-                    tx.date.contains(q)
+                    tx.date.contains(q) ||
+                    DateDisplayFormat.toDisplay(tx.date).contains(q)
             }
             .sortedByDescending { it.date }
             .take(15)
@@ -47,7 +48,7 @@ object GlobalSearchEngine {
                         title = tx.description.ifBlank { tx.category },
                         subtitle = "${tx.category} • ${tx.paymentMethod}",
                         amountPaise = tx.amountPaise,
-                        dateOrMeta = tx.date,
+                        dateOrMeta = DateDisplayFormat.toDisplay(tx.date),
                         txRef = tx,
                     )
                 )
@@ -58,7 +59,8 @@ object GlobalSearchEngine {
             .filter { b ->
                 b.title.lowercase().contains(q) ||
                     b.category.lowercase().contains(q) ||
-                    b.dueDate.contains(q)
+                    b.dueDate.contains(q) ||
+                    DateDisplayFormat.toDisplay(b.dueDate).contains(q)
             }
             .sortedBy { it.dueDate }
             .take(8)
@@ -70,7 +72,7 @@ object GlobalSearchEngine {
                         title = b.title,
                         subtitle = "${b.category} • ${if (b.isPaid) "Paid" else "Due"}",
                         amountPaise = b.amountPaise,
-                        dateOrMeta = b.dueDate,
+                        dateOrMeta = DateDisplayFormat.toDisplay(b.dueDate),
                     )
                 )
             }
@@ -108,7 +110,7 @@ object GlobalSearchEngine {
                         id = "goal_${g.id}",
                         kind = GlobalSearchKind.GOAL,
                         title = g.name,
-                        subtitle = "${g.category} • Target ${g.targetDate}",
+                        subtitle = "${g.category} • Target ${DateDisplayFormat.toDisplay(g.targetDate)}",
                         amountPaise = g.targetPaise,
                         dateOrMeta = g.priority,
                     )
@@ -132,7 +134,7 @@ object GlobalSearchEngine {
                         title = se.title,
                         subtitle = "Paid by ${se.paidBy} • ${se.category}",
                         amountPaise = se.amountPaise,
-                        dateOrMeta = se.date,
+                        dateOrMeta = DateDisplayFormat.toDisplay(se.date),
                     )
                 )
             }

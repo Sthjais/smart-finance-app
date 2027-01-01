@@ -158,27 +158,71 @@ object SplitEngine {
         return result
     }
 
-    fun buildShareSummaryText(group: SplitGroup, summary: SplitGroupSummary, hideAmounts: Boolean): String {
+    fun buildShareSummaryText(
+        group: SplitGroup,
+        summary: SplitGroupSummary,
+        hideAmounts: Boolean,
+        language: String = "en",
+        upiByPerson: Map<String, String> = emptyMap(),
+    ): String {
         val sb = StringBuilder()
-        sb.appendLine("${group.name} — Bill Split Summary")
-        sb.appendLine("Total Spend: ${Money.formatINR(summary.totalSpendPaise, hideAmounts)}")
-        sb.appendLine("Avg / Person: ${Money.formatINR(summary.perPersonAvgPaise, hideAmounts)}")
-        sb.appendLine()
-        sb.appendLine("Balances:")
-        summary.netBalanceByPerson.forEach { (name, bal) ->
-            val tag = when {
-                bal > 1L -> "gets back ${Money.formatINR(bal, hideAmounts)}"
-                bal < -1L -> "owes ${Money.formatINR(abs(bal), hideAmounts)}"
-                else -> "settled"
-            }
-            sb.appendLine("• $name: $tag")
-        }
-        if (summary.settlements.isNotEmpty()) {
+        val isHi = language == "hi"
+        if (isHi) {
+            sb.appendLine("${group.name} — बिल स्प्लिट सारांश")
+            sb.appendLine("कुल खर्च: ${Money.formatINR(summary.totalSpendPaise, hideAmounts)}")
+            sb.appendLine("प्रति व्यक्ति औसत: ${Money.formatINR(summary.perPersonAvgPaise, hideAmounts)}")
             sb.appendLine()
-            sb.appendLine("Minimal Settlements:")
-            summary.settlements.forEach { s ->
-                sb.appendLine("→ ${s.from} pays ${s.to} ${Money.formatINR(s.amountPaise, hideAmounts)}")
+            sb.appendLine("सदस्य वार बैलेंस:")
+            summary.netBalanceByPerson.forEach { (name, bal) ->
+                val tag = when {
+                    bal > 1L -> "${Money.formatINR(bal, hideAmounts)} वापस मिलेंगे"
+                    bal < -1L -> "${Money.formatINR(abs(bal), hideAmounts)} देने हैं"
+                    else -> "हिसाब बराबर"
+                }
+                sb.appendLine("• $name: $tag")
             }
+            if (summary.settlements.isNotEmpty()) {
+                sb.appendLine()
+                sb.appendLine("सबसे आसान हिसाब चुकौती:")
+                summary.settlements.forEach { s ->
+                    sb.appendLine("→ ${s.from} → ${s.to} को ${Money.formatINR(s.amountPaise, hideAmounts)} देंगे")
+                    val upi = upiByPerson[s.to]?.trim().orEmpty()
+                    if (SplitUpiPrefs.isValidUpiId(upi) && !hideAmounts) {
+                        val link = SplitUpiPrefs.buildUpiPayUri(upi, s.to, s.amountPaise, "${group.name} split")
+                        if (link.isNotEmpty()) sb.appendLine("  UPI: $upi\n  $link")
+                    }
+                }
+            }
+            sb.appendLine()
+            sb.append("Super Finance द्वारा तैयार")
+        } else {
+            sb.appendLine("${group.name} — Bill Split Summary")
+            sb.appendLine("Total Spend: ${Money.formatINR(summary.totalSpendPaise, hideAmounts)}")
+            sb.appendLine("Avg / Person: ${Money.formatINR(summary.perPersonAvgPaise, hideAmounts)}")
+            sb.appendLine()
+            sb.appendLine("Balances:")
+            summary.netBalanceByPerson.forEach { (name, bal) ->
+                val tag = when {
+                    bal > 1L -> "gets back ${Money.formatINR(bal, hideAmounts)}"
+                    bal < -1L -> "owes ${Money.formatINR(abs(bal), hideAmounts)}"
+                    else -> "settled"
+                }
+                sb.appendLine("• $name: $tag")
+            }
+            if (summary.settlements.isNotEmpty()) {
+                sb.appendLine()
+                sb.appendLine("Minimal Settlements:")
+                summary.settlements.forEach { s ->
+                    sb.appendLine("→ ${s.from} pays ${s.to} ${Money.formatINR(s.amountPaise, hideAmounts)}")
+                    val upi = upiByPerson[s.to]?.trim().orEmpty()
+                    if (SplitUpiPrefs.isValidUpiId(upi) && !hideAmounts) {
+                        val link = SplitUpiPrefs.buildUpiPayUri(upi, s.to, s.amountPaise, "${group.name} split")
+                        if (link.isNotEmpty()) sb.appendLine("  UPI: $upi\n  $link")
+                    }
+                }
+            }
+            sb.appendLine()
+            sb.append("Generated with Super Finance")
         }
         return sb.toString().trim()
     }

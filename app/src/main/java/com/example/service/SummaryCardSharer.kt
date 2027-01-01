@@ -1,6 +1,7 @@
 package com.example.service
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.*
 import com.example.domain.*
 import java.io.File
@@ -103,7 +104,7 @@ object SummaryCardSharer {
 
         mutedWhite.textSize = 36f
         mutedWhite.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("SMART FAMILY FINANCE • ${data.monthLabel.uppercase()}", 96f, 132f, mutedWhite)
+        canvas.drawText("SUPER FINANCE • ${data.monthLabel.uppercase()}", 96f, 132f, mutedWhite)
 
         mutedWhite.textSize = 30f
         mutedWhite.typeface = Typeface.DEFAULT
@@ -208,5 +209,90 @@ object SummaryCardSharer {
     fun shareMonthlySummaryCard(context: Context, state: HouseholdState, yearMonth: String) {
         val file = renderPng(context, state, yearMonth)
         ExportService.shareFile(context, file, "image/png", "Share Monthly Summary Card")
+    }
+
+    /**
+     * Generates a clean bilingual (EN/HI) monthly closing summary message ideal for WhatsApp/family sharing.
+     * Strictly honors `state.settings.hideAmounts` privacy masking.
+     */
+    fun buildWhatsAppSummaryText(
+        state: HouseholdState,
+        yearMonth: String,
+        language: String = "en",
+    ): String {
+        val data = buildCardData(state, yearMonth)
+        val hide = state.settings.hideAmounts
+        val topLines = if (data.topCategories.isEmpty()) {
+            if (language == "hi") "  • कोई खर्च दर्ज नहीं" else "  • No expenses recorded"
+        } else {
+            data.topCategories.joinToString("\n") { (cat, amt) ->
+                val catLabel = AppStrings.categoryLabel(cat, language)
+                "  • $catLabel: ${Money.formatINR(amt, hide)}"
+            }
+        }
+        val winLine = when {
+            data.savingsRatePct >= 25.0 ->
+                if (language == "hi") "शानदार बचत दर (${"%.1f".format(data.savingsRatePct)}%)!"
+                else "Strong savings rate (${"%.1f".format(data.savingsRatePct)}%)!"
+            data.netCashPaise > 0L ->
+                if (language == "hi") "इस महीने सकारात्मक अधिशेष: ${Money.formatINR(data.netCashPaise, hide)}"
+                else "Positive surplus kept in bank: ${Money.formatINR(data.netCashPaise, hide)}"
+            else ->
+                if (language == "hi") "अगले महीने खर्च पर थोड़ा और नियंत्रण रखें।"
+                else "Track top categories closely next month."
+        }
+        return if (language == "hi") {
+            buildString {
+                appendLine("*सुपर फाइनेंस — ${data.monthLabel} मासिक सारांश*")
+                appendLine("━━━━━━━━━━━━━━━━")
+                appendLine("आय: ${Money.formatINR(data.incomePaise, hide)}")
+                appendLine("कुल खर्च: ${Money.formatINR(data.expensePaise, hide)}")
+                appendLine("बचत / SIP: ${Money.formatINR(data.savingsPaise, hide)} (${"%.1f".format(data.savingsRatePct)}%)")
+                if (data.debtPaise > 0L) appendLine("ऋण / EMI: ${Money.formatINR(data.debtPaise, hide)}")
+                appendLine("शुद्ध शेष: ${Money.formatINR(data.netCashPaise, hide)}")
+                appendLine()
+                appendLine("*शीर्ष खर्च श्रेणियाँ:*")
+                appendLine(topLines)
+                appendLine()
+                appendLine("मुख्य उपलब्धि: $winLine")
+                append("_सुपर फाइनेंस (ऑफलाइन) द्वारा तैयार_")
+            }
+        } else {
+            buildString {
+                appendLine("*Super Finance — ${data.monthLabel} Closing Summary*")
+                appendLine("━━━━━━━━━━━━━━━━")
+                appendLine("Income: ${Money.formatINR(data.incomePaise, hide)}")
+                appendLine("Total Spend: ${Money.formatINR(data.expensePaise, hide)}")
+                appendLine("Saved / SIP: ${Money.formatINR(data.savingsPaise, hide)} (${"%.1f".format(data.savingsRatePct)}%)")
+                if (data.debtPaise > 0L) appendLine("Debt / EMI: ${Money.formatINR(data.debtPaise, hide)}")
+                appendLine("Net Surplus: ${Money.formatINR(data.netCashPaise, hide)}")
+                appendLine()
+                appendLine("*Top 3 Categories:*")
+                appendLine(topLines)
+                appendLine()
+                appendLine("Highlight: $winLine")
+                append("_Generated offline with Super Finance_")
+            }
+        }
+    }
+
+    fun shareWhatsAppSummary(
+        context: Context,
+        state: HouseholdState,
+        yearMonth: String,
+        language: String = "en",
+    ) {
+        val text = buildWhatsAppSummaryText(state, yearMonth, language)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val chooser = Intent.createChooser(
+            sendIntent,
+            if (language == "hi") "मासिक सारांश साझा करें" else "Share Monthly Summary",
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
     }
 }

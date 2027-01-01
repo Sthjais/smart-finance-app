@@ -1,17 +1,24 @@
 package com.example.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 
 object ThemePaletteIds {
     const val NEOBANK = "neobank"
@@ -19,6 +26,7 @@ object ThemePaletteIds {
     const val PASTEL = "pastel"
     const val ROYAL_INDIGO = "royal_indigo"
     const val EMERALD_FOREST = "emerald_forest"
+    const val GLASS = "glass"
     const val SUNSET_TERRACOTTA = "sunset_terracotta"
     const val OCEAN_TEAL = "ocean_teal"
 }
@@ -85,12 +93,23 @@ val AVAILABLE_THEME_PALETTES = listOf(
         previewAccent2 = Color(0xFF0D9488),
         defaultDark = false,
     ),
+    ThemePaletteMeta(
+        id = ThemePaletteIds.GLASS,
+        title = "Glassmorphism",
+        subtitle = "Frosted translucent cards over ambient cyan-indigo gradients",
+        previewBg = Color(0xFFDCEBFF),
+        previewCard = Color(0xB8FFFFFF),
+        previewAccent = Color(0xFF0891B2),
+        previewAccent2 = Color(0xFF6366F1),
+        defaultDark = false,
+    ),
 )
 
 /** Extra semantic design tokens that vary per palette & light/dark mode. */
 data class SffExtraTokens(
     val paletteId: String = ThemePaletteIds.NEOBANK,
     val isDark: Boolean = false,
+    val isGlass: Boolean = false,
     val cardCornerRadius: Dp = 20.dp,
     val positive: Color = NeoLightPositive,
     val warning: Color = NeoLightWarning,
@@ -291,6 +310,62 @@ fun SmartFamilyFinanceTheme(
             }
         }
 
+        ThemePaletteIds.GLASS -> {
+            if (darkTheme) {
+                darkColorScheme(
+                    primary = Color(0xFF38BDF8), onPrimary = Color(0xFF06263B),
+                    primaryContainer = Color(0xFF163A5F), onPrimaryContainer = Color(0xFFE0F2FE),
+                    secondary = Color(0xFFA5B4FC), onSecondary = Color(0xFF1E1B4B),
+                    secondaryContainer = Color(0xFF28275D), onSecondaryContainer = Color(0xFFE0E7FF),
+                    tertiary = Color(0xFF34D399), onTertiary = Color(0xFF022C22),
+                    tertiaryContainer = Color(0xFF0A3E32), onTertiaryContainer = Color(0xFFA7F3D0),
+                    background = Color(0xFF06101F), onBackground = Color(0xFFF8FAFC),
+                    surface = Color(0xFF10213A), onSurface = Color(0xFFF8FAFC),
+                    surfaceVariant = Color(0xFF1A2F4E), onSurfaceVariant = Color(0xFFCBD5E1),
+                    surfaceContainerLowest = Color(0xFF081426),
+                    surfaceContainerLow = Color(0xFF0C1A30),
+                    surfaceContainer = Color(0xFF11223D),
+                    surfaceContainerHigh = Color(0xFF162A4A),
+                    surfaceContainerHighest = Color(0xFF1C355C),
+                    outline = Color(0xFF5D7699), outlineVariant = Color(0xFF2B4160),
+                    error = Color(0xFFFB7185), onError = Color(0xFF4C0519),
+                    errorContainer = Color(0xFF5F1426), onErrorContainer = Color(0xFFFFE4E6),
+                ) to SffExtraTokens(
+                    paletteId = paletteId, isDark = true, isGlass = true, cardCornerRadius = 24.dp,
+                    positive = Color(0xFF34D399), warning = Color(0xFFFBBF24), alert = Color(0xFFFB7185),
+                    barPrimary = Color(0xFF38BDF8), barSecondary = Color(0xFFA5B4FC),
+                    heroStart = Color(0xE60B1D3A), heroMid = Color(0xE61D4ED8), heroEnd = Color(0xE60E7490),
+                    heroText = Color(0xFFF8FAFC), heroSubText = Color(0xFFBAE6FD),
+                )
+            } else {
+                lightColorScheme(
+                    primary = Color(0xFF0369A1), onPrimary = Color.White,
+                    primaryContainer = Color(0xFFD0EAFF), onPrimaryContainer = Color(0xFF082F49),
+                    secondary = Color(0xFF4F46E5), onSecondary = Color.White,
+                    secondaryContainer = Color(0xFFE0E7FF), onSecondaryContainer = Color(0xFF1E1B4B),
+                    tertiary = Color(0xFF047857), onTertiary = Color.White,
+                    tertiaryContainer = Color(0xFFCCFBF1), onTertiaryContainer = Color(0xFF064E3B),
+                    background = Color(0xFFDCEBFF), onBackground = Color(0xFF0F172A),
+                    surface = Color(0xFFF5F9FF), onSurface = Color(0xFF0F172A),
+                    surfaceVariant = Color(0xFFE1EEFF), onSurfaceVariant = Color(0xFF334155),
+                    surfaceContainerLowest = Color(0xFFFFFFFF),
+                    surfaceContainerLow = Color(0xFFF3F8FF),
+                    surfaceContainer = Color(0xFFEAF3FF),
+                    surfaceContainerHigh = Color(0xFFE0ECFF),
+                    surfaceContainerHighest = Color(0xFFD3E4FC),
+                    outline = Color(0xFF64748B), outlineVariant = Color(0xFFBFD7F5),
+                    error = Color(0xFFBE123C), onError = Color.White,
+                    errorContainer = Color(0xFFFFE4E6), onErrorContainer = Color(0xFF881337),
+                ) to SffExtraTokens(
+                    paletteId = paletteId, isDark = false, isGlass = true, cardCornerRadius = 24.dp,
+                    positive = Color(0xFF047857), warning = Color(0xFFB45309), alert = Color(0xFFBE123C),
+                    barPrimary = Color(0xFF0369A1), barSecondary = Color(0xFF4F46E5),
+                    heroStart = Color(0xEB0369A1), heroMid = Color(0xEB4338CA), heroEnd = Color(0xEB0F766E),
+                    heroText = Color.White, heroSubText = Color(0xFFE0F2FE),
+                )
+            }
+        }
+
         ThemePaletteIds.SUNSET_TERRACOTTA -> {
             if (darkTheme) {
                 darkColorScheme(
@@ -434,12 +509,33 @@ fun SmartFamilyFinanceTheme(
     val clampedScale = fontScale.coerceIn(0.85f, 1.32f)
     val extrasWithScale = extras.copy(fontScale = clampedScale)
 
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val activity = view.context.findActivity()
+            if (activity != null) {
+                val controller = WindowCompat.getInsetsController(activity.window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
+    }
+
     CompositionLocalProvider(LocalSffTokens provides extrasWithScale) {
         MaterialTheme(
             colorScheme = colors,
             typography = scaledTypography(clampedScale),
             shapes = shapes,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(LocalContentColor provides colors.onBackground) {
+                content()
+            }
+        }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

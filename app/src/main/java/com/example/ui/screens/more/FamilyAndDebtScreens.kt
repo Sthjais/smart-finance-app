@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -122,7 +124,7 @@ fun FamilyManagementScreen(
             onDismissRequest = { showAdd = false },
             title = { Text(if (editing == null) "Add Family Member" else "Edit Member") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(name, { name = it }, label = { Text("Full Name") }, singleLine = true)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(listOf("Primary", "Spouse", "Parent", "Child", "Dependent")) { r ->
@@ -362,7 +364,7 @@ fun DebtManagerScreen(
             onDismissRequest = { showAdd = false },
             title = { Text("Add Loan / EMI") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(name, { name = it }, label = { Text("Loan Name") }, singleLine = true)
                     OutlinedTextField(lender, { lender = it }, label = { Text("Lender / Bank") }, singleLine = true)
                     OutlinedTextField(bal, { bal = it }, label = { Text("Remaining Balance ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
@@ -420,7 +422,7 @@ fun DebtManagerScreen(
             onDismissRequest = { prepayLoanTarget = null },
             title = { Text("Prepay ${loan.name}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "Current Balance: ${Money.formatINR(loan.remainingPaise, hide)} • ${loan.tenureMonthsRemaining} EMIs left",
                         style = MaterialTheme.typography.bodySmall,
@@ -438,6 +440,7 @@ fun DebtManagerScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = extras.positive.copy(alpha = 0.12f),
+                            contentColor = extras.positive,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {

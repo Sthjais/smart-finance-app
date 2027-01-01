@@ -15,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToLong
 
 data class MfSearchHit(val schemeCode: String, val schemeName: String)
 
@@ -26,17 +27,73 @@ data class MarketSyncResult(
 )
 
 /**
- * Direct OkHttp market data client implementing exact APK_BUILD_GUIDE contracts.
+ * Direct OkHttp market data client with India retail bullion pricing adjustments
+ * (6% import duty + 3% GST) and zero-key secondary live fallbacks.
  * Triggered strictly ONCE on app open (when syncOnOpen && online) or manual button tap.
  * Zero background polling loops.
  */
 object MarketDataClient {
-    private const val TROY_OZ_TO_GRAMS = 31.1034768
+    const val TROY_OZ_TO_GRAMS = 31.1034768
+    const val INDIA_IMPORT_DUTY_PCT = 0.06 // 5% BCD + 1% AIDC (effective post-Budget 2024)
+    const val INDIA_GST_PCT = 0.03         // 3% GST on gold/silver/platinum bullion
+    const val INDIA_BULLION_FACTOR = (1.0 + INDIA_IMPORT_DUTY_PCT) * (1.0 + INDIA_GST_PCT) // 1.0918
+    const val PURITY_22K_FACTOR = 22.0 / 24.0
+    private const val FALLBACK_USD_INR = 86.8
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * Pure helper converting international USD/troy-oz spot price to INR/gram (paise),
+     * optionally including Indian import duty (6%) + GST (3%) for realistic retail pricing.
+     */
+    fun computeIndiaBullionPerGramPaise(
+        usdPerOz: Double,
+        usdInr: Double,
+        includeIndiaDutyAndGst: Boolean = true,
+    ): Long {
+        if (usdPerOz <= 0.0 || usdInr <= 0.0) return 0L
+        val spotInrPerGram = (usdPerOz * usdInr) / TROY_OZ_TO_GRAMS
+        val adjusted = if (includeIndiaDutyAndGst) spotInrPerGram * INDIA_BULLION_FACTOR else spotInrPerGram
+        return Money.toPaise(adjusted)
+    }
+
+    /**
+     * Derives 22K (916) gold per gram from 24K (999) gold per gram using exact 22/24 purity ratio.
+     */
+    fun computeGold22kPerGramPaise(gold24kPerGramPaise: Long): Long =
+        if (gold24kPerGramPaise <= 0L) 0L
+        else (gold24kPerGramPaise * PURITY_22K_FACTOR).roundToLong()
+
+    /**
+     * Pure helper computing accurate 1-day percentage change (avoiding Yahoo's 5-day chartPreviousClose bug).
+     */
+    fun computeOneDayChangePct(
+        latestPrice: Double,
+        metaPreviousClose: Double?,
+        dailyCloses: List<Double>,
+        chartPreviousClose: Double?,
+    ): Double {
+        if (latestPrice <= 0.0) return 0.0
+        val prevFromCloses = dailyCloses
+            .filter { it.isFinite() && it > 0.0 }
+            .let { list ->
+                if (list.size >= 2) {
+                    // Use previous trading day's close relative to latest quote
+                    val last = list.last()
+                    if (kotlin.math.abs(last - latestPrice) / latestPrice < 0.0005) list[list.size - 2]
+                    else list.last()
+                } else null
+            }
+        val basePrev = listOfNotNull(
+            metaPreviousClose?.takeIf { it.isFinite() && it > 0.0 },
+            prevFromCloses,
+            chartPreviousClose?.takeIf { it.isFinite() && it > 0.0 },
+        ).firstOrNull() ?: return 0.0
+        return ((latestPrice - basePrev) / basePrev) * 100.0
+    }
 
     fun isOnline(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -52,7 +109,8 @@ object MarketDataClient {
             val url = "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=1d&range=5d"
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SmartFamilyFinance/1.0")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SuperFinance/1.0")
+                .header("Accept", "application/json")
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
@@ -61,9 +119,58 @@ object MarketDataClient {
                     ?.optJSONArray("result")?.optJSONObject(0) ?: return null
                 val meta = result.optJSONObject("meta") ?: return null
                 val price = meta.optDouble("regularMarketPrice", 0.0)
-                val prev = meta.optDouble("chartPreviousClose", meta.optDouble("previousClose", price))
-                val pct = if (prev > 0.0) ((price - prev) / prev) * 100.0 else 0.0
-                if (price > 0.0) price to pct else null
+                if (!price.isFinite() || price <= 0.0) return null
+
+                val metaPrev = meta.optDouble("previousClose", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                    ?: meta.optDouble("regularMarketPreviousClose", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                val chartPrev = meta.optDouble("chartPreviousClose", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+
+                val closesArr = result.optJSONObject("indicators")
+                    ?.optJSONArray("quote")?.optJSONObject(0)
+                    ?.optJSONArray("close")
+                val closes = buildList {
+                    if (closesArr != null) {
+                        for (i in 0 until closesArr.length()) {
+                            if (!closesArr.isNull(i)) {
+                                val v = closesArr.optDouble(i, Double.NaN)
+                                if (v.isFinite() && v > 0.0) add(v)
+                            }
+                        }
+                    }
+                }
+                val pct = computeOneDayChangePct(price, metaPrev, closes, chartPrev)
+                price to pct
+            }
+        }.getOrNull()
+    }
+
+    /** Secondary zero-key live USD/INR FX source. */
+    private fun fetchOpenErUsdInr(): Double? {
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://open.er-api.com/v6/latest/USD")
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string() ?: return null
+                val rates = JSONObject(body).optJSONObject("rates") ?: return null
+                rates.optDouble("INR", Double.NaN).takeIf { it.isFinite() && it > 40.0 }
+            }
+        }.getOrNull()
+    }
+
+    /** Secondary zero-key live spot metal price in USD/troy-oz (XAU, XAG, XPT). */
+    private fun fetchGoldApiSpotUsd(symbol: String): Double? {
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://api.gold-api.com/price/$symbol")
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string() ?: return null
+                JSONObject(body).optDouble("price", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
             }
         }.getOrNull()
     }
@@ -105,19 +212,23 @@ object MarketDataClient {
         currentOverview: CachedMarketOverview,
         investments: List<InvestmentRecord>,
     ): MarketSyncResult = withContext(Dispatchers.IO) {
-        val usdInrPair = fetchYahooQuote("INR=X")
-        val goldUsd = fetchYahooQuote("GC=F")
-        val silverUsd = fetchYahooQuote("SI=F")
-        val platUsd = fetchYahooQuote("PL=F")
+        // Primary FX (OpenER is very reliable and updated daily from central bank rates) + Yahoo fallback
+        val liveUsdInr = fetchOpenErUsdInr() ?: fetchYahooQuote("INR=X")?.first
+
+        // Primary metals from gold-api.com spot feeds with Yahoo Finance futures fallback
+        val goldUsd = fetchGoldApiSpotUsd("XAU") ?: fetchYahooQuote("GC=F")?.first
+        val silverUsd = fetchGoldApiSpotUsd("XAG") ?: fetchYahooQuote("SI=F")?.first
+        val platUsd = fetchGoldApiSpotUsd("XPT") ?: fetchYahooQuote("PL=F")?.first
+
         val nifty = fetchYahooQuote("^NSEI")
         val sensex = fetchYahooQuote("^BSESN")
 
-        val usdInr = usdInrPair?.first ?: currentOverview.usdInr.takeIf { it > 0.0 } ?: 84.5
-        val goldPerGramPaise = goldUsd?.let { Money.toPaise((it.first * usdInr) / TROY_OZ_TO_GRAMS) }
+        val usdInr = liveUsdInr ?: currentOverview.usdInr.takeIf { it > 40.0 } ?: FALLBACK_USD_INR
+        val goldPerGramPaise = goldUsd?.let { computeIndiaBullionPerGramPaise(it, usdInr, includeIndiaDutyAndGst = true) }
             ?: currentOverview.gold24kPerGramPaise
-        val silverPerGramPaise = silverUsd?.let { Money.toPaise((it.first * usdInr) / TROY_OZ_TO_GRAMS) }
+        val silverPerGramPaise = silverUsd?.let { computeIndiaBullionPerGramPaise(it, usdInr, includeIndiaDutyAndGst = true) }
             ?: currentOverview.silver999PerGramPaise
-        val platPerGramPaise = platUsd?.let { Money.toPaise((it.first * usdInr) / TROY_OZ_TO_GRAMS) }
+        val platPerGramPaise = platUsd?.let { computeIndiaBullionPerGramPaise(it, usdInr, includeIndiaDutyAndGst = true) }
             ?: currentOverview.platinumPerGramPaise
 
         val quotesJson = JSONObject()
@@ -147,7 +258,13 @@ object MarketDataClient {
             } else inv
         }
 
-        val anyLive = usdInrPair != null || goldUsd != null || nifty != null || sensex != null
+        val anyLive = liveUsdInr != null || goldUsd != null || silverUsd != null || nifty != null || sensex != null
+        val partialNote = when {
+            !anyLive -> "Could not reach live feed — showing last cached rates"
+            goldUsd == null && silverUsd == null -> "Indices updated; bullion feed temporarily unavailable"
+            nifty == null && sensex == null -> "Bullion & FX updated; index feed temporarily unavailable"
+            else -> ""
+        }
         val overview = currentOverview.copy(
             fetchedAt = if (anyLive) System.currentTimeMillis() else currentOverview.fetchedAt,
             usdInr = usdInr,
@@ -159,14 +276,14 @@ object MarketDataClient {
             sensex = sensex?.first ?: currentOverview.sensex,
             sensexChangePct = sensex?.second ?: currentOverview.sensexChangePct,
             holdingQuotesJson = quotesJson.toString(),
-            errorNote = if (anyLive) "" else "Could not reach live feed — showing last cached rates",
+            errorNote = partialNote,
         )
 
         MarketSyncResult(
             overview = overview,
             updatedInvestments = updatedInvestments,
             ok = anyLive,
-            message = if (anyLive) "Live INR rates updated" else "Offline — using cached rates",
+            message = if (anyLive) "Live India INR rates updated (incl. 6% duty + 3% GST)" else "Offline — using cached rates",
         )
     }
 

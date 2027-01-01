@@ -18,16 +18,52 @@ data class MergeReport(
     val addedSplitExpenses: Int = 0,
 )
 
+data class BackupExtras(
+    val autoTagRules: List<AutoTagRule>? = null,
+    val smartDefaultsJson: JSONObject? = null,
+    val rolloverCategoriesJson: JSONArray? = null,
+    val splitUpiJson: JSONObject? = null,
+    val alertScheduleJson: JSONObject? = null,
+)
+
+data class BackupRestorePreview(
+    val isFullReplace: Boolean,
+    val addedTransactions: Int,
+    val skippedDuplicates: Int,
+    val addedGoals: Int,
+    val addedLoans: Int,
+    val addedBills: Int,
+    val addedBudgets: Int,
+    val addedInvestments: Int,
+    val addedSplitItems: Int,
+    val hasAutoTagRules: Boolean,
+    val autoTagRuleCount: Int,
+    val hasSmartDefaults: Boolean,
+    val hasRolloverPrefs: Boolean,
+    val rolloverCategoryCount: Int,
+    val hasSplitUpiPrefs: Boolean = false,
+    val splitUpiCount: Int = 0,
+    val hasAlertSchedule: Boolean = false,
+)
+
 /**
- * Complete v3 Backup & Multi-Device Conflict-Free JSON Sync Bundle.
- * Covers ALL 15 household tables plus portable AppSettings (excluding device-bound secrets)
- * while staying backward-compatible with v1 and v2 bundles.
+ * Complete v4 Backup & Multi-Device Conflict-Free JSON Sync Bundle.
+ * Covers ALL 15 household tables plus portable AppSettings (excluding device-bound secrets),
+ * Auto-Tag Rules, Smart Defaults, Budget Rollover toggles, Split UPI IDs, and Alert Schedule
+ * while staying backward-compatible with v1–v3 bundles.
  */
 object SyncEngine {
 
-    const val BUNDLE_VERSION = 3
+    const val BUNDLE_VERSION = 4
 
-    fun exportStateToJson(state: HouseholdState): String {
+    fun exportStateToJson(
+        state: HouseholdState,
+        autoTagRules: List<AutoTagRule> = emptyList(),
+        smartDefaultsJson: JSONObject? = null,
+        rolloverCategoriesJson: JSONArray? = null,
+        splitUpiJson: JSONObject? = null,
+        alertScheduleJson: JSONObject? = null,
+    ): String {
         val root = JSONObject()
         root.put("version", BUNDLE_VERSION)
         root.put("exportedAt", System.currentTimeMillis())
@@ -211,7 +247,75 @@ object SyncEngine {
             }
         )
 
+        if (autoTagRules.isNotEmpty()) {
+            val rulesArr = JSONArray()
+            autoTagRules.forEach { r ->
+                rulesArr.put(JSONObject().apply {
+                    put("id", r.id)
+                    put("keyword", r.keyword)
+                    put("category", r.category)
+                    put("paymentMethod", r.paymentMethod.orEmpty())
+                    put("tag", r.tag.orEmpty())
+                })
+            }
+            root.put("autoTagRules", rulesArr)
+        }
+        if (smartDefaultsJson != null && smartDefaultsJson.length() > 0) {
+            root.put("smartDefaults", smartDefaultsJson)
+        }
+        if (rolloverCategoriesJson != null && rolloverCategoriesJson.length() > 0) {
+            root.put("budgetRolloverCategories", rolloverCategoriesJson)
+        }
+        if (splitUpiJson != null && splitUpiJson.length() > 0) {
+            root.put("splitUpiIds", splitUpiJson)
+        }
+        if (alertScheduleJson != null && alertScheduleJson.length() > 0) {
+            root.put("alertSchedule", alertScheduleJson)
+        }
+
         return root.toString(2)
+    }
+
+    /**
+     * Parses optional v4 preference extras (Auto-Tag Rules, Smart Defaults, Budget Rollover).
+     * Returns null fields for legacy v1–v3 bundles so existing user prefs are left untouched.
+     */
+    fun parseBackupExtras(jsonStr: String): BackupExtras {
+        val root = JSONObject(jsonStr)
+        val rules = if (root.has("autoTagRules") && !root.isNull("autoTagRules")) {
+            val arr = root.optJSONArray("autoTagRules")
+            if (arr != null) {
+                buildList<AutoTagRule> {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val kw = o.optString("keyword").trim()
+                        val cat = o.optString("category").trim()
+                        if (kw.isNotEmpty() && cat.isNotEmpty()) {
+                            add(
+                                AutoTagRule(
+                                    id = o.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                                    keyword = kw,
+                                    category = cat,
+                                    paymentMethod = o.optString("paymentMethod").takeIf { it.isNotBlank() },
+                                    tag = o.optString("tag").takeIf { it.isNotBlank() },
+                                )
+                            )
+                        }
+                    }
+                }
+            } else null
+        } else null
+        val defaults = root.optJSONObject("smartDefaults")?.takeIf { it.length() > 0 }
+        val rollovers = root.optJSONArray("budgetRolloverCategories")
+        val splitUpis = root.optJSONObject("splitUpiIds")?.takeIf { it.length() > 0 }
+        val alertSchedule = root.optJSONObject("alertSchedule")?.takeIf { it.length() > 0 }
+        return BackupExtras(
+            autoTagRules = rules,
+            smartDefaultsJson = defaults,
+            rolloverCategoriesJson = rollovers,
+            splitUpiJson = splitUpis,
+            alertScheduleJson = alertSchedule,
+        )
     }
 
     fun parseStateFromJson(jsonStr: String, fallbackSettings: AppSettings = AppSettings()): HouseholdState {
@@ -641,5 +745,55 @@ object SyncEngine {
             addedSplitGroups = addedGroups,
             addedSplitExpenses = addedSplitExps,
         )
+    }
+
+    fun buildRestorePreview(
+        local: HouseholdState,
+        incoming: HouseholdState,
+        extras: BackupExtras,
+        isFullReplace: Boolean,
+    ): BackupRestorePreview {
+        return if (isFullReplace) {
+            BackupRestorePreview(
+                isFullReplace = true,
+                addedTransactions = incoming.transactions.size,
+                skippedDuplicates = 0,
+                addedGoals = incoming.goals.size,
+                addedLoans = incoming.loans.size,
+                addedBills = incoming.billDeadlines.size,
+                addedBudgets = incoming.categoryBudgets.size,
+                addedInvestments = incoming.investments.size,
+                addedSplitItems = incoming.splitGroups.size + incoming.splitExpenses.size,
+                hasAutoTagRules = extras.autoTagRules != null,
+                autoTagRuleCount = extras.autoTagRules?.size ?: 0,
+                hasSmartDefaults = extras.smartDefaultsJson != null,
+                hasRolloverPrefs = extras.rolloverCategoriesJson != null,
+                rolloverCategoryCount = extras.rolloverCategoriesJson?.length() ?: 0,
+                hasSplitUpiPrefs = extras.splitUpiJson != null,
+                splitUpiCount = extras.splitUpiJson?.length() ?: 0,
+                hasAlertSchedule = extras.alertScheduleJson != null,
+            )
+        } else {
+            val report = mergeStates(local, incoming)
+            BackupRestorePreview(
+                isFullReplace = false,
+                addedTransactions = report.addedTransactions,
+                skippedDuplicates = report.skippedDuplicates,
+                addedGoals = report.addedGoals,
+                addedLoans = report.addedLoans,
+                addedBills = report.addedDeadlines,
+                addedBudgets = report.addedBudgets,
+                addedInvestments = report.addedInvestments,
+                addedSplitItems = report.addedSplitGroups + report.addedSplitExpenses,
+                hasAutoTagRules = extras.autoTagRules != null,
+                autoTagRuleCount = extras.autoTagRules?.size ?: 0,
+                hasSmartDefaults = extras.smartDefaultsJson != null,
+                hasRolloverPrefs = extras.rolloverCategoriesJson != null,
+                rolloverCategoryCount = extras.rolloverCategoriesJson?.length() ?: 0,
+                hasSplitUpiPrefs = extras.splitUpiJson != null,
+                splitUpiCount = extras.splitUpiJson?.length() ?: 0,
+                hasAlertSchedule = extras.alertScheduleJson != null,
+            )
+        }
     }
 }

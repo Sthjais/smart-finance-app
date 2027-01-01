@@ -3,8 +3,10 @@ package com.example.ui.modals
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -37,6 +39,9 @@ fun MonthlyClosingDialog(
     onEarmarkToGoal: (goal: SavingsGoal, amountPaise: Long) -> Unit,
     onSweepToEmergency: (amountPaise: Long) -> Unit,
     onOpenLoanPrepay: () -> Unit,
+    onShareWhatsAppEn: () -> Unit = {},
+    onShareWhatsAppHi: () -> Unit = {},
+    onSharePngCard: () -> Unit = {},
 ) {
     val extras = LocalSffTokens.current
     var choice by remember { mutableStateOf("bank") } // bank | goal | emergency | debt
@@ -52,10 +57,14 @@ fun MonthlyClosingDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = extras.positive.copy(alpha = 0.12f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(12.dp)) {
@@ -117,6 +126,40 @@ fun MonthlyClosingDialog(
                         onClick = { choice = "debt" },
                     )
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    if (language == "hi") "मासिक सारांश साझा करें" else "Share Closing Summary",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AssistChip(
+                            onClick = onShareWhatsAppEn,
+                            label = { Text("WhatsApp EN") },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("closing_share_wa_en"),
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = onShareWhatsAppHi,
+                            label = { Text("WhatsApp हिं") },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("closing_share_wa_hi"),
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = onSharePngCard,
+                            label = { Text("PNG Card") },
+                            leadingIcon = { Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("closing_share_png"),
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -159,6 +202,7 @@ private fun ClosingOptionRow(selected: Boolean, title: String, subtitle: String,
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

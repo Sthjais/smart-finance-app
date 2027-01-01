@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -58,12 +59,15 @@ fun BudgetScreen(
 
     val subScan = remember(state.transactions) { SubscriptionDetector.scan(state.transactions) }
 
-    val envelopeStatuses = remember(state.transactions, state.categoryBudgets, activeMonth, state.settings.selectedMemberId) {
+    val context = LocalContext.current
+    var rolloverCategories by remember { mutableStateOf(BudgetRolloverPrefs.getEnabledCategories(context)) }
+    val envelopeStatuses = remember(state.transactions, state.categoryBudgets, activeMonth, state.settings.selectedMemberId, rolloverCategories) {
         PeriodAnalytics.categoryBudgetStatuses(
             transactions = state.transactions,
             budgets = state.categoryBudgets,
             yearMonth = activeMonth,
             memberId = state.settings.selectedMemberId,
+            rolloverCategories = rolloverCategories,
         )
     }
 
@@ -198,6 +202,54 @@ fun BudgetScreen(
                 }
 
                 if (envelopeStatuses.isNotEmpty()) {
+                    val configuredCats = remember(state.categoryBudgets) { state.categoryBudgets.map { it.category } }
+                    val anyRolloverOn = configuredCats.any { it in rolloverCategories }
+                    val totalRolledPaise = envelopeStatuses.sumOf { it.rolloverPaise }
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().testTag("budget_rollover_master_row"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (lang == "hi") "बचा बजट अगले महीने ले जाएं" else "Roll Over Unused Budget",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (anyRolloverOn) {
+                                        if (totalRolledPaise > 0L) {
+                                            if (lang == "hi") "${Money.formatINRCompact(totalRolledPaise, hide)} पिछले माह से जुड़ा"
+                                            else "+${Money.formatINRCompact(totalRolledPaise, hide)} carried in from last month"
+                                        } else {
+                                            if (lang == "hi") "चालू — बिना खर्च राशि अगले माह जुड़ेगी"
+                                            else "Active — unspent amounts carry forward"
+                                        }
+                                    } else {
+                                        if (lang == "hi") "बंद — हर महीने सीमा रीसेट होगी"
+                                        else "Off — caps reset to base limit each month"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (totalRolledPaise > 0L) extras.positive else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = anyRolloverOn,
+                                onCheckedChange = { enable ->
+                                    rolloverCategories = BudgetRolloverPrefs.setAll(context, configuredCats, enable)
+                                },
+                                modifier = Modifier.testTag("budget_rollover_master_switch"),
+                            )
+                        }
+                    }
+
                     Spacer(Modifier.height(10.dp))
                     envelopeStatuses.forEachIndexed { idx, st ->
                         val barColor = when {
@@ -229,9 +281,21 @@ fun BudgetScreen(
                                         Spacer(Modifier.width(4.dp))
                                     }
                                     Text(st.category, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    if (st.rolloverPaise > 0L) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Surface(shape = RoundedCornerShape(6.dp), color = extras.positive.copy(alpha = 0.14f), contentColor = extras.positive) {
+                                            Text(
+                                                "+${Money.formatINRCompact(st.rolloverPaise, hide)}",
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = extras.positive,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
                                     if (st.isOverBudget) {
                                         Spacer(Modifier.width(6.dp))
-                                        Surface(shape = RoundedCornerShape(6.dp), color = extras.alert.copy(alpha = 0.14f)) {
+                                        Surface(shape = RoundedCornerShape(6.dp), color = extras.alert.copy(alpha = 0.14f), contentColor = extras.alert) {
                                             Text(
                                                 "OVER",
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -244,7 +308,7 @@ fun BudgetScreen(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "${Money.formatINRCompact(st.spentPaise, hide)} / ${Money.formatINRCompact(st.limitPaise, hide)} ($pctInt%)",
+                                        "${Money.formatINRCompact(st.spentPaise, hide)} / ${Money.formatINRCompact(st.effectiveLimitPaise, hide)} ($pctInt%)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = barColor,
                                         fontWeight = FontWeight.SemiBold,
@@ -383,6 +447,7 @@ fun BudgetScreen(
         var limitText by remember(initialCat, initialLimitPaise) {
             mutableStateOf(if (initialLimitPaise > 0L) "%.0f".format(Money.fromPaise(initialLimitPaise)) else "")
         }
+        var rolloverEnabled by remember(initialCat) { mutableStateOf(initialCat in rolloverCategories) }
         AlertDialog(
             onDismissRequest = { editingEnvelope = null },
             title = { Text("Set Category Monthly Cap") },
@@ -399,6 +464,7 @@ fun BudgetScreen(
                                     selectedCat = cat
                                     val existing = state.categoryBudgets.firstOrNull { it.category == cat }?.monthlyLimitPaise ?: 0L
                                     if (existing > 0L) limitText = "%.0f".format(Money.fromPaise(existing))
+                                    rolloverEnabled = cat in rolloverCategories
                                 },
                                 label = { Text(AppStrings.categoryLabel(cat, lang)) },
                             )
@@ -413,12 +479,37 @@ fun BudgetScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("envelope_limit_input"),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (lang == "hi") "बची राशि अगले महीने जोड़ें" else "Roll over unused amount",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                if (lang == "hi") "चालू माह का बचा बजट अगले माह जुड़ेगा" else "Carries unspent surplus into next month",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = rolloverEnabled,
+                            onCheckedChange = { rolloverEnabled = it },
+                            modifier = Modifier.testTag("envelope_rollover_switch"),
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onSaveCategoryBudget(selectedCat, Money.parseRupeesToPaise(limitText))
+                        val parsed = Money.parseRupeesToPaise(limitText)
+                        onSaveCategoryBudget(selectedCat, parsed)
+                        rolloverCategories = BudgetRolloverPrefs.setEnabled(context, selectedCat, if (parsed > 0L) rolloverEnabled else false)
                         editingEnvelope = null
                     },
                     modifier = Modifier.testTag("envelope_save_btn"),

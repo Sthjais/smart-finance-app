@@ -251,7 +251,7 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+        internal val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE app_settings ADD COLUMN onboardingCompleted INTEGER NOT NULL DEFAULT 1")
                 db.execSQL("ALTER TABLE app_settings ADD COLUMN lastBackupAtMillis INTEGER NOT NULL DEFAULT 0")

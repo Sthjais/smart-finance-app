@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -23,6 +25,7 @@ import com.example.service.MfSearchHit
 import com.example.ui.components.EmptyHint
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
+import com.example.ui.components.SffDatePickerField
 import com.example.ui.theme.LocalSffTokens
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -215,13 +218,14 @@ fun InvestmentsScreen(
 fun CalendarScreen(
     state: HouseholdState,
     onSaveBill: (BillDeadline) -> Unit,
-    onMarkPaid: (BillDeadline) -> Unit,
+    onMarkPaid: (bill: BillDeadline, actualAmountPaise: Long, paidDateIso: String, logToLedger: Boolean) -> Unit,
     onDeleteBill: (String) -> Unit,
     onAddSubscriptionBill: (DetectedSubscription) -> Unit = {},
 ) {
     val hide = state.settings.hideAmounts
     val extras = LocalSffTokens.current
     var showAdd by remember { mutableStateOf(false) }
+    var billPendingPaid by remember { mutableStateOf<BillDeadline?>(null) }
     val subScan = remember(state.transactions) { SubscriptionDetector.scan(state.transactions) }
     val billTitlesLower = remember(state.billDeadlines) {
         state.billDeadlines.map { it.title.trim().lowercase() }.toSet()
@@ -247,12 +251,12 @@ fun CalendarScreen(
                     Column(Modifier.weight(1f)) {
                         Text(bill.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(
-                            "${bill.category} • Due ${bill.dueDate} • ${bill.recurrence.replaceFirstChar { it.uppercase() }}",
+                            "${bill.category} • Due ${DateDisplayFormat.toDisplay(bill.dueDate)} • ${bill.recurrence.replaceFirstChar { it.uppercase() }}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (bill.paidDate != null) {
-                            Text("Last paid: ${bill.paidDate}", style = MaterialTheme.typography.labelSmall, color = extras.positive)
+                            Text("Last paid: ${DateDisplayFormat.toDisplay(bill.paidDate)}", style = MaterialTheme.typography.labelSmall, color = extras.positive)
                         }
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -261,7 +265,7 @@ fun CalendarScreen(
                         }
                         Row {
                             if (!bill.isPaid) {
-                                TextButton(onClick = { onMarkPaid(bill) }, modifier = Modifier.testTag("mark_paid_${bill.id}")) {
+                                TextButton(onClick = { billPendingPaid = bill }, modifier = Modifier.testTag("mark_paid_${bill.id}")) {
                                     Text("Mark Paid")
                                 }
                             }
@@ -296,7 +300,7 @@ fun CalendarScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(sub.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 if (sub.isPriceHike) {
-                                    Surface(shape = CircleShape, color = extras.alert.copy(alpha = 0.16f)) {
+                                    Surface(shape = CircleShape, color = extras.alert.copy(alpha = 0.16f), contentColor = extras.alert) {
                                         Text(
                                             "+${String.format(java.util.Locale.US, "%.0f", sub.priceHikePct)}% hike",
                                             style = MaterialTheme.typography.labelSmall,
@@ -308,7 +312,7 @@ fun CalendarScreen(
                                 }
                             }
                             Text(
-                                "${sub.category} • ${sub.monthsSeen} mo seen • Last ${sub.latestDate}",
+                                "${sub.category} • ${sub.monthsSeen} mo seen • Last ${DateDisplayFormat.toDisplay(sub.latestDate)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -343,7 +347,10 @@ fun CalendarScreen(
             onDismissRequest = { showAdd = false },
             title = { Text("Add Bill / Tax Deadline") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(BILL_CATEGORIES) { c ->
@@ -351,7 +358,13 @@ fun CalendarScreen(
                         }
                     }
                     OutlinedTextField(amt, { amt = it }, label = { Text("Amount ₹ (optional)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(due, { due = it }, label = { Text("Due Date (YYYY-MM-DD)") }, singleLine = true)
+                    SffDatePickerField(
+                        isoDate = due,
+                        onIsoDateSelected = { due = it },
+                        label = "Due Date (DD-MM-YYYY)",
+                        testTag = "bill_due_date_picker",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(listOf("once", "monthly", "quarterly", "yearly")) { r ->
                             FilterChip(selected = rec == r, onClick = { rec = r }, label = { Text(r.replaceFirstChar { it.uppercase() }) })
@@ -368,6 +381,80 @@ fun CalendarScreen(
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } },
+        )
+    }
+
+    billPendingPaid?.let { bill ->
+        var amountInput by remember(bill.id) {
+            mutableStateOf(
+                if (bill.amountPaise > 0L) AmountCalculator.formatEditableRupees(bill.amountPaise) else ""
+            )
+        }
+        var paidDate by remember(bill.id) { mutableStateOf(LocalDate.now().toString()) }
+        var logToLedger by remember(bill.id) { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { billPendingPaid = null },
+            icon = { Icon(Icons.Default.CheckCircle, contentDescription = null, tint = extras.positive) },
+            title = { Text("Mark Paid • ${bill.title}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Edit the actual paid amount if this bill varied (e.g. electricity, gas, or credit card).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = amountInput,
+                        onValueChange = { amountInput = it },
+                        label = { Text("Actual Paid Amount (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("mark_paid_amount_input"),
+                    )
+                    SffDatePickerField(
+                        isoDate = paidDate,
+                        onIsoDateSelected = { paidDate = it },
+                        label = "Paid Date (DD-MM-YYYY)",
+                        testTag = "mark_paid_date_picker",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Log in Ledger", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Auto-add expense & update matching EMI balance",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = logToLedger,
+                            onCheckedChange = { logToLedger = it },
+                            modifier = Modifier.testTag("mark_paid_log_switch"),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val finalPaise = Money.parseRupeesToPaise(amountInput)
+                        onMarkPaid(bill, finalPaise, paidDate, logToLedger)
+                        billPendingPaid = null
+                    },
+                    modifier = Modifier.testTag("mark_paid_confirm_btn"),
+                ) { Text("Confirm Paid") }
+            },
+            dismissButton = {
+                TextButton(onClick = { billPendingPaid = null }) { Text("Cancel") }
+            },
         )
     }
 }

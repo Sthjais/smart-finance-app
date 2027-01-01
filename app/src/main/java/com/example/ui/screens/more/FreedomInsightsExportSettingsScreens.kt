@@ -1,8 +1,12 @@
 package com.example.ui.screens.more
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,8 +35,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.*
 import com.example.service.BiometricHelper
+import com.example.service.MorningAlertScheduler
+import com.example.service.ReceiptOcrHelper
 import com.example.service.SafAutoBackup
 import com.example.ui.components.MoneyText
+import com.example.ui.components.PaymentModeSplitCard
 import com.example.ui.components.SffCard
 import com.example.ui.theme.AVAILABLE_THEME_PALETTES
 import com.example.ui.theme.LocalSffTokens
@@ -170,6 +177,9 @@ fun InsightsScreen(
     }
     val allInsights = remember(state, cf) { IntelligenceEngine.generate(state, cf) }
     val subScan = remember(state.transactions) { SubscriptionDetector.scan(state.transactions) }
+    val paymentShares = remember(state.transactions, activeMonth, state.settings.selectedMemberId) {
+        PeriodAnalytics.paymentMethodBreakdown(state.transactions, activeMonth, state.settings.selectedMemberId)
+    }
     val statusMap = remember(state.insightStatuses) { state.insightStatuses.associateBy { it.id } }
 
     LazyColumn(
@@ -177,6 +187,15 @@ fun InsightsScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (paymentShares.isNotEmpty()) {
+            item {
+                PaymentModeSplitCard(
+                    shares = paymentShares,
+                    hideAmounts = state.settings.hideAmounts,
+                    language = lang,
+                )
+            }
+        }
         if (subScan.subscriptions.isNotEmpty()) {
             item {
                 SffCard(
@@ -400,6 +419,86 @@ fun ReportsExportScreen(
             ) { onExport("summary_card") }
         }
         item {
+            SffCard(modifier = Modifier.testTag("export_whatsapp_summary_card")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Share, null, tint = extras.positive, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (lang == "hi") "व्हाट्सऐप मासिक सारांश (EN / हिन्दी)" else "WhatsApp Monthly Summary (EN / Hindi)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (lang == "hi") "आय, खर्च, बचत, शीर्ष 3 श्रेणियाँ और मुख्य उपलब्धि टेक्स्ट संदेश में भेजें" else "Formatted text summary with income, spend, savings & top 3 categories",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onExport("whatsapp_en") },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f).testTag("export_wa_en_btn"),
+                    ) { Text("English") }
+                    OutlinedButton(
+                        onClick = { onExport("whatsapp_hi") },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f).testTag("export_wa_hi_btn"),
+                    ) { Text("हिन्दी") }
+                }
+            }
+        }
+        item {
+            var selectedFyStart by remember(availableFyStarts) { mutableStateOf(availableFyStarts.first()) }
+            val fyEndShort = ((selectedFyStart + 1) % 100).toString().padStart(2, '0')
+            SffCard(modifier = Modifier.testTag("export_fy_pdf_card")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AccountBalance, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (lang == "hi") "वित्तीय वर्ष ITR / CA रिपोर्ट (.pdf)" else "Financial Year ITR / CA Report (.pdf)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (lang == "hi") "अप्रैल–मार्च का पूरा आय, खर्च, बचत, GST, 80C/80D/NPS व सदस्य-वार सारांश (CA फाइलिंग के लिए पूर्ण राशि सहित)।"
+                            else "Full April–March summary of income, expenses, savings, GST, 80C/80D/NPS & member totals (unmasked for CA filing).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(availableFyStarts) { fyStart ->
+                        val shortEnd = ((fyStart + 1) % 100).toString().padStart(2, '0')
+                        FilterChip(
+                            selected = selectedFyStart == fyStart,
+                            onClick = { selectedFyStart = fyStart },
+                            label = { Text("FY $fyStart-$shortEnd") },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("export_fy_chip_$fyStart"),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { onExport("fy_pdf:$selectedFyStart") },
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().testTag("export_fy_pdf_btn"),
+                ) {
+                    Text(
+                        if (lang == "hi") "FY $selectedFyStart-$fyEndShort PDF एक्सपोर्ट करें"
+                        else "Export FY $selectedFyStart-$fyEndShort ITR PDF",
+                    )
+                }
+            }
+        }
+        item {
             ExportOptionCard("12-Sheet Excel Workbook (.xlsx)", "Dashboard, CashFlow, Transactions, Family, Goals, Contributions, Loans, Investments, BillsAndTax, TaxSummary, Strategies, Markets", Icons.Default.TableChart, "export_xlsx_btn", AppStrings.tr("export_share", lang)) { onExport("xlsx") }
         }
         item {
@@ -524,6 +623,7 @@ fun SettingsScreen(
     onRunAutoBackupNow: () -> Unit = {},
     onResetSampleData: () -> Unit,
     onFreshStartWipe: () -> Unit = {},
+    onReplayTour: () -> Unit = {},
 ) {
     val s = state.settings
     val lang = s.language
@@ -564,7 +664,7 @@ fun SettingsScreen(
                     Text(AppStrings.tr("theme_palette_title", lang), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
                         Text(
-                            if (lang == "hi") "5 श्रेष्ठ थीम" else "5 Curated",
+                            if (lang == "hi") "6 श्रेष्ठ थीम" else "6 Curated",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -668,6 +768,19 @@ fun SettingsScreen(
                     FilterChip(selected = s.language == "en", onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onUpdateSettings { it.copy(language = "en") } }, label = { Text("English") }, shape = CircleShape)
                     FilterChip(selected = s.language == "hi", onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onUpdateSettings { it.copy(language = "hi") } }, label = { Text("हिन्दी (Hindi)") }, shape = CircleShape)
                 }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onReplayTour()
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().testTag("replay_tour_btn"),
+                ) {
+                    Icon(Icons.Default.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (lang == "hi") "ऐप टूर और टिप्स फिर से दिखाएं" else "Show App Tour & Tips Again")
+                }
             }
         }
 
@@ -716,6 +829,7 @@ fun SettingsScreen(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -807,6 +921,137 @@ fun SettingsScreen(
             }
         }
 
+        // Smart Auto-Tag Rules Manager Card
+        item {
+            val rulesContext = LocalContext.current
+            var rules by remember { mutableStateOf(AutoTagRulePrefs.loadRules(rulesContext)) }
+            var newKeyword by remember { mutableStateOf("") }
+            var newRuleCat by remember { mutableStateOf(EXPENSE_CATEGORIES.firstOrNull() ?: "Food") }
+            var newRuleTag by remember { mutableStateOf("") }
+            var newRuleMethod by remember { mutableStateOf("UPI") }
+            var showAllRules by remember { mutableStateOf(false) }
+
+            SffCard(modifier = Modifier.testTag("auto_tag_rules_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (lang == "hi") "स्मार्ट ऑटो-टैग नियम" else "Smart Auto-Tag Rules",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    TextButton(
+                        onClick = {
+                            rules = AutoTagRulePrefs.restorePresets(rulesContext)
+                        },
+                        modifier = Modifier.testTag("restore_rule_presets_btn"),
+                    ) {
+                        Text(if (lang == "hi") "प्रीसेट जोड़ें" else "Add Presets")
+                    }
+                }
+                Text(
+                    if (lang == "hi") "जैसे 'Swiggy' लिखते ही श्रेणी, UPI और #delivery अपने आप सेट हो जाएगा।"
+                    else "Typing a keyword like 'Swiggy' or 'DMart' auto-fills category, method & #tag.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newKeyword,
+                        onValueChange = { newKeyword = it },
+                        label = { Text(if (lang == "hi") "कीवर्ड (जैसे zomato)" else "Keyword") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("auto_rule_keyword_input"),
+                    )
+                    OutlinedTextField(
+                        value = newRuleTag,
+                        onValueChange = { newRuleTag = it },
+                        label = { Text("#Tag (opt)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.8f).testTag("auto_rule_tag_input"),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(EXPENSE_CATEGORIES.take(10)) { cat ->
+                        FilterChip(
+                            selected = newRuleCat == cat,
+                            onClick = { newRuleCat = cat },
+                            label = { Text(AppStrings.categoryLabel(cat, lang)) },
+                            shape = CircleShape,
+                        )
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(PAYMENT_METHODS) { pm ->
+                        FilterChip(
+                            selected = newRuleMethod == pm,
+                            onClick = { newRuleMethod = pm },
+                            label = { Text(pm) },
+                            shape = CircleShape,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    enabled = newKeyword.trim().isNotBlank(),
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        rules = AutoTagRulePrefs.addRule(
+                            rulesContext,
+                            AutoTagRule(
+                                keyword = newKeyword.trim(),
+                                category = newRuleCat,
+                                paymentMethod = newRuleMethod,
+                                tag = newRuleTag.trim().removePrefix("#").takeIf { it.isNotBlank() },
+                            ),
+                        )
+                        newKeyword = ""
+                        newRuleTag = ""
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().testTag("add_auto_rule_btn"),
+                ) {
+                    Text(if (lang == "hi") "नियम जोड़ें" else "Save Auto-Tag Rule")
+                }
+                Spacer(Modifier.height(8.dp))
+                val displayed = if (showAllRules) rules else rules.take(5)
+                displayed.forEach { rule ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("\"${rule.keyword}\" → ${rule.category}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                buildString {
+                                    rule.paymentMethod?.let { append(it) }
+                                    rule.tag?.let {
+                                        if (isNotEmpty()) append(" • ")
+                                        append("#$it")
+                                    }
+                                }.ifBlank { "Category auto-fill" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = { rules = AutoTagRulePrefs.deleteRule(rulesContext, rule.id) }) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete rule", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+                if (rules.size > 5) {
+                    TextButton(onClick = { showAllRules = !showAllRules }) {
+                        Text(if (showAllRules) "Show fewer" else "Show all ${rules.size} rules")
+                    }
+                }
+            }
+        }
+
         item {
             SffCard {
                 Text(AppStrings.tr("security_privacy", lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -872,7 +1117,132 @@ fun SettingsScreen(
                 ToggleRow(if (lang == "hi") "ऐप खोलने पर लाइव भाव सिंक करें" else "Sync Live Prices on App Open", s.syncOnOpen) { v -> onUpdateSettings { it.copy(syncOnOpen = v) } }
                 Text("Zero background polling loops — syncs once on open when online.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
-                ToggleRow(if (lang == "hi") "दैनिक शाम का रिमाइंडर (${s.eveningReminderTime})" else "Daily Evening Reminder (${s.eveningReminderTime})", s.eveningReminderEnabled) { v -> onUpdateSettings { it.copy(eveningReminderEnabled = v) } }
+                val alertCtx = LocalContext.current
+                var hasNotifPerm by remember {
+                    mutableStateOf(
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                            ContextCompat.checkSelfPermission(alertCtx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                    )
+                }
+                val notifPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    hasNotifPerm = granted
+                }
+                fun ensureNotifPermission() {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
+                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                ToggleRow(
+                    if (lang == "hi") "दैनिक शाम का रिमाइंडर (${s.eveningReminderTime})" else "Daily Evening Reminder (${s.eveningReminderTime})",
+                    s.eveningReminderEnabled,
+                ) { v ->
+                    onUpdateSettings { it.copy(eveningReminderEnabled = v) }
+                    if (v) ensureNotifPermission()
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+                var alertCfg by remember { mutableStateOf(AlertSchedulePrefs.load(alertCtx)) }
+                fun updateAlertCfg(transform: (AlertScheduleConfig) -> AlertScheduleConfig) {
+                    val next = transform(alertCfg)
+                    alertCfg = next
+                    AlertSchedulePrefs.save(alertCtx, next)
+                    MorningAlertScheduler.syncSchedule(alertCtx)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (lang == "hi") "सुबह बिल और पे-डे अलर्ट (8:30 AM)" else "Morning Bill & Payday Alerts (8:30 AM)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (lang == "hi") "पूरी तरह ऑफ़लाइन — ऐप खोले बिना भी अलर्ट"
+                            else "100% offline local alerts before due dates",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = alertCfg.enabled,
+                        onCheckedChange = { v ->
+                            updateAlertCfg { it.copy(enabled = v) }
+                            if (v) ensureNotifPermission()
+                        },
+                        modifier = Modifier.testTag("morning_alerts_switch"),
+                    )
+                }
+                if ((alertCfg.enabled || s.eveningReminderEnabled) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
+                    val extrasAlert = LocalSffTokens.current
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = extrasAlert.warning.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().testTag("notif_permission_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                if (lang == "hi") "अलर्ट पाने के लिए नोटिफिकेशन अनुमति दें।"
+                                else "Allow notifications so alerts can appear.",
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = { ensureNotifPermission() },
+                                modifier = Modifier.testTag("allow_notifications_btn"),
+                            ) {
+                                Text(if (lang == "hi") "अनुमति दें" else "Allow")
+                            }
+                        }
+                    }
+                }
+                if (alertCfg.enabled) {
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(0, 1, 2, 3)) { d ->
+                            val lbl = when (d) {
+                                0 -> if (lang == "hi") "उसी दिन" else "Same day"
+                                else -> if (lang == "hi") "$d दिन पहले" else "${d}d before"
+                            }
+                            FilterChip(
+                                selected = alertCfg.daysBefore == d,
+                                onClick = { updateAlertCfg { it.copy(daysBefore = d) } },
+                                label = { Text(lbl, maxLines = 1) },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("alert_days_chip_$d"),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = alertCfg.notifyBills,
+                            onClick = { updateAlertCfg { it.copy(notifyBills = !it.notifyBills) } },
+                            label = { Text(if (lang == "hi") "बिल" else "Bills") },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("alert_toggle_bills"),
+                        )
+                        FilterChip(
+                            selected = alertCfg.notifyEmis,
+                            onClick = { updateAlertCfg { it.copy(notifyEmis = !it.notifyEmis) } },
+                            label = { Text("EMIs") },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("alert_toggle_emis"),
+                        )
+                        FilterChip(
+                            selected = alertCfg.notifyPayday,
+                            onClick = { updateAlertCfg { it.copy(notifyPayday = !it.notifyPayday) } },
+                            label = { Text(if (lang == "hi") "पे-डे" else "Payday") },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("alert_toggle_payday"),
+                        )
+                    }
+                }
             }
         }
 
@@ -887,7 +1257,7 @@ fun SettingsScreen(
             SffCard(modifier = Modifier.testTag("backup_health_card")) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(AppStrings.tr("backup_storage", lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.14f)) {
+                    Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.14f), contentColor = badgeColor) {
                         Text(
                             age.label,
                             color = badgeColor,
@@ -968,6 +1338,129 @@ fun SettingsScreen(
                     Spacer(Modifier.width(6.dp))
                     Text(AppStrings.tr("fresh_start_btn", lang), fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+
+        item {
+            val receiptContext = LocalContext.current
+            var receiptStats by remember { mutableStateOf(ReceiptOcrHelper.getStorageStats(receiptContext)) }
+            var cleanupConfirmMode by remember { mutableStateOf<String?>(null) } // "90d" | "all"
+            var cleanupStatus by remember { mutableStateOf<String?>(null) }
+            val sizeLabel = remember(receiptStats.totalBytes) {
+                val kb = receiptStats.totalBytes / 1024.0
+                if (kb >= 1024.0) "${"%.1f".format(kb / 1024.0)} MB" else "${kb.roundToInt()} KB"
+            }
+
+            SffCard(modifier = Modifier.testTag("receipt_cleanup_card")) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (lang == "hi") "रसीद फ़ोटो सफ़ाई" else "Receipt Photo Cleanup",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ) {
+                        Text(
+                            "${receiptStats.count} • $sizeLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (lang == "hi") "सिर्फ़ सेव की गई रसीद फ़ोटो हटती हैं — लेजर एंट्री पूरी तरह सुरक्षित रहती हैं।"
+                    else "Frees space used by cached/scanned receipt images. Ledger entries are never deleted.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                cleanupStatus?.let { note ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        note,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = receiptStats.count > 0,
+                        onClick = { cleanupConfirmMode = "90d" },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f).testTag("cleanup_receipts_90d_btn"),
+                    ) {
+                        Text(if (lang == "hi") "90 दिन से पुरानी" else "Older than 90d", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        enabled = receiptStats.count > 0,
+                        onClick = { cleanupConfirmMode = "all" },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.weight(1f).testTag("cleanup_receipts_all_btn"),
+                    ) {
+                        Text(if (lang == "hi") "सभी फ़ोटो हटाएँ" else "Clear All", maxLines = 1)
+                    }
+                }
+            }
+
+            cleanupConfirmMode?.let { mode ->
+                val isAll = mode == "all"
+                AlertDialog(
+                    onDismissRequest = { cleanupConfirmMode = null },
+                    title = {
+                        Text(
+                            if (isAll) (if (lang == "hi") "सभी रसीद फ़ोटो हटाएँ?" else "Clear all receipt photos?")
+                            else (if (lang == "hi") "90 दिन से पुरानी रसीद हटाएँ?" else "Delete receipts older than 90 days?")
+                        )
+                    },
+                    text = {
+                        Text(
+                            if (lang == "hi") "लेजर में दर्ज लेनदेन और राशियाँ सुरक्षित रहेंगी; केवल फ़ोन में सेव इमेज फ़ाइलें हटेंगी।"
+                            else "All ledger transactions and amounts will remain untouched. Only stored receipt image files will be removed."
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val (deleted, freed) = ReceiptOcrHelper.cleanupReceipts(
+                                    context = receiptContext,
+                                    olderThanDays = if (isAll) null else 90,
+                                )
+                                receiptStats = ReceiptOcrHelper.getStorageStats(receiptContext)
+                                val freedKb = (freed / 1024.0)
+                                val freedLabel = if (freedKb >= 1024.0) "${"%.1f".format(freedKb / 1024.0)} MB" else "${freedKb.roundToInt()} KB"
+                                cleanupStatus = if (deleted == 0) {
+                                    if (lang == "hi") "हटाने के लिए कोई रसीद नहीं मिली।" else "No matching receipt files to remove."
+                                } else {
+                                    if (lang == "hi") "$deleted रसीद फ़ोटो हटाई गईं ($freedLabel खाली हुआ)।"
+                                    else "Removed $deleted receipt photo(s) • Freed $freedLabel."
+                                }
+                                cleanupConfirmMode = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isAll) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            ),
+                            modifier = Modifier.testTag("confirm_receipt_cleanup_btn"),
+                        ) {
+                            Text(if (lang == "hi") "पुष्टि करें" else "Delete Photos")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { cleanupConfirmMode = null }) {
+                            Text(if (lang == "hi") "रद्द करें" else "Cancel")
+                        }
+                    },
+                )
             }
         }
 

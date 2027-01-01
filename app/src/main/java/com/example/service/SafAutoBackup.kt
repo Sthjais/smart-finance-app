@@ -4,8 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.example.domain.AlertSchedulePrefs
 import com.example.domain.AppSettings
+import com.example.domain.AutoTagRulePrefs
+import com.example.domain.BudgetRolloverPrefs
 import com.example.domain.HouseholdState
+import com.example.domain.SmartDefaultsPrefs
+import com.example.domain.SplitUpiPrefs
 import com.example.domain.SyncEngine
 import com.example.domain.TxRecord
 import java.time.YearMonth
@@ -79,14 +84,25 @@ object SafAutoBackup {
     fun writeBackupToFolder(context: Context, treeUriStr: String, state: HouseholdState): Result<String> {
         return runCatching {
             val treeUri = Uri.parse(treeUriStr)
-            val fullJson = SyncEngine.exportStateToJson(state)
+            val rules = AutoTagRulePrefs.loadRules(context)
+            val smartDefaults = SmartDefaultsPrefs.exportToJson(context)
+            val rollovers = BudgetRolloverPrefs.exportToJson(context)
+            val splitUpis = SplitUpiPrefs.exportToJson(context)
+            val alertCfg = AlertSchedulePrefs.exportToJson(context)
+            val fullJson = SyncEngine.exportStateToJson(state, rules, smartDefaults, rollovers, splitUpis, alertCfg)
             writeTextFileInTree(context, treeUri, LATEST_FILE, "application/json", fullJson)
 
             // Also write a rolling Indian Financial Year archive file for multi-year retention
             val fyStart = currentFyStartYear()
             val fyState = state.copy(transactions = filterForFinancialYear(state.transactions, fyStart))
             val fyName = fyFileName(fyStart)
-            writeTextFileInTree(context, treeUri, fyName, "application/json", SyncEngine.exportStateToJson(fyState))
+            writeTextFileInTree(
+                context,
+                treeUri,
+                fyName,
+                "application/json",
+                SyncEngine.exportStateToJson(fyState, rules, smartDefaults, rollovers, splitUpis, alertCfg),
+            )
 
             "$LATEST_FILE + $fyName"
         }

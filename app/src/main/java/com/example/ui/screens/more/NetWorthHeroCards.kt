@@ -406,6 +406,7 @@ fun NetWorthGrowthCard(
             Surface(
                 shape = CircleShape,
                 color = lineColor.copy(alpha = 0.14f),
+                contentColor = lineColor,
             ) {
                 Text(
                     if (hideAmounts) Money.MASKED

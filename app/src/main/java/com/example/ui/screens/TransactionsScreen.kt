@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -35,13 +40,16 @@ import com.example.ui.theme.LocalSffTokens
 import java.io.File
 import java.time.LocalDate
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun TransactionsScreen(
     state: HouseholdState,
     activeMonth: String,
     onEditTx: (TxRecord) -> Unit,
     onDeleteTxWithUndo: (TxRecord) -> Unit,
+    onDeleteBulkWithUndo: (List<TxRecord>) -> Unit = {},
+    onBulkChangeCategory: (Set<String>, String) -> Unit = { _, _ -> },
+    onBulkAddTag: (Set<String>, String) -> Unit = { _, _ -> },
     onDuplicateTx: (TxRecord) -> Unit = {},
     onOpenReceiptScan: () -> Unit,
     onOpenSmsImport: () -> Unit,
@@ -52,6 +60,10 @@ fun TransactionsScreen(
     val hide = state.settings.hideAmounts
     val extras = LocalSffTokens.current
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val showStaticGestureTip = remember(context, state.transactions.size) {
+        !CoachMarkPrefs.isScreenDismissed(context, "ledger")
+    }
     val membersById = remember(state.members) { state.members.associateBy { it.id } }
 
     var search by remember { mutableStateOf("") }
@@ -59,7 +71,16 @@ fun TransactionsScreen(
     var typeFilter by remember { mutableStateOf("all") }
     var categoryFilter by remember { mutableStateOf<String?>(null) }
     var tagFilter by remember { mutableStateOf<String?>(null) }
+    var quickNlFilter by remember { mutableStateOf<String?>(null) } // over1k | cash | upi | no_receipt | untagged | dupes
     var previewReceiptTx by remember { mutableStateOf<TxRecord?>(null) }
+    val selectedIds = remember { mutableStateListOf<String>() }
+    val inMultiSelect = selectedIds.isNotEmpty()
+    var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var showBulkTagDialog by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = inMultiSelect) {
+        selectedIds.clear()
+    }
 
     LaunchedEffect(initialCategoryFilter) {
         if (!initialCategoryFilter.isNullOrBlank()) {
@@ -89,7 +110,7 @@ fun TransactionsScreen(
             .take(10)
     }
 
-    val filtered = remember(state.transactions, search, period, typeFilter, categoryFilter, tagFilter, activeMonth, state.settings.selectedMemberId) {
+    val filtered = remember(state.transactions, search, period, typeFilter, categoryFilter, tagFilter, quickNlFilter, dupeIds, activeMonth, state.settings.selectedMemberId) {
         val today = LocalDate.now()
         val yearPrefix = activeMonth.take(4)
         AccountingEngine.filterByMember(state.transactions, state.settings.selectedMemberId)
@@ -107,12 +128,21 @@ fun TransactionsScreen(
                 val typeOk = typeFilter == "all" || tx.type == typeFilter
                 val catOk = categoryFilter == null || tx.category.equals(categoryFilter, ignoreCase = true)
                 val tagOk = tagFilter == null || tx.tags.split(",").any { it.trim().removePrefix("#").equals(tagFilter, ignoreCase = true) }
+                val nlOk = when (quickNlFilter) {
+                    "over1k" -> tx.amountPaise >= 100_000L
+                    "cash" -> tx.paymentMethod.equals("Cash", ignoreCase = true)
+                    "upi" -> tx.paymentMethod.equals("UPI", ignoreCase = true)
+                    "no_receipt" -> tx.receiptPath.isNullOrBlank()
+                    "untagged" -> tx.tags.isBlank()
+                    "dupes" -> tx.id in dupeIds
+                    else -> true
+                }
                 val searchOk = search.isBlank() ||
                     tx.description.contains(search, true) ||
                     tx.category.contains(search, true) ||
                     tx.paymentMethod.contains(search, true) ||
                     tx.tags.contains(search, true)
-                periodOk && typeOk && catOk && tagOk && searchOk
+                periodOk && typeOk && catOk && tagOk && nlOk && searchOk
             }
             .sortedByDescending { it.date }
     }
@@ -233,11 +263,95 @@ fun TransactionsScreen(
             }
         }
 
-        if (filtered.isNotEmpty()) {
+        // Natural-language Hindi/English quick search chips
+        item {
+            val nlChips = listOf(
+                "over1k" to if (lang == "hi") "₹1,000+" else "Over ₹1,000",
+                "cash" to if (lang == "hi") "केवल कैश" else "Cash Only",
+                "upi" to if (lang == "hi") "केवल UPI" else "UPI Only",
+                "no_receipt" to if (lang == "hi") "बिना रसीद" else "No Receipt",
+                "untagged" to if (lang == "hi") "बिना टैग" else "Untagged",
+                "dupes" to if (lang == "hi") "डुप्लिकेट" else "Duplicates",
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(nlChips) { (key, label) ->
+                    FilterChip(
+                        selected = quickNlFilter == key,
+                        onClick = { quickNlFilter = if (quickNlFilter == key) null else key },
+                        label = { Text(label) },
+                        shape = CircleShape,
+                        leadingIcon = if (key == "dupes" && dupeIds.isNotEmpty()) {
+                            { Icon(Icons.Default.WarningAmber, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error) }
+                        } else null,
+                        modifier = Modifier.testTag("ledger_nl_chip_$key"),
+                    )
+                }
+            }
+        }
+
+        if (inMultiSelect) {
+            item {
+                SffCard(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentPadding = 10.dp,
+                    modifier = Modifier.testTag("ledger_bulk_bar"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { selectedIds.clear() }) {
+                                Icon(Icons.Default.Close, contentDescription = "Exit selection")
+                            }
+                            Text(
+                                if (lang == "hi") "${selectedIds.size} चुने गए" else "${selectedIds.size} selected",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    if (selectedIds.size == filtered.size && filtered.isNotEmpty()) {
+                                        selectedIds.clear()
+                                    } else {
+                                        selectedIds.clear()
+                                        selectedIds.addAll(filtered.map { it.id })
+                                    }
+                                },
+                                modifier = Modifier.testTag("bulk_select_all_btn"),
+                            ) {
+                                Text(if (selectedIds.size == filtered.size && filtered.isNotEmpty()) (if (lang == "hi") "हटाएं" else "None") else (if (lang == "hi") "सभी" else "All"))
+                            }
+                            IconButton(onClick = { showBulkCategoryDialog = true }, modifier = Modifier.testTag("bulk_category_btn")) {
+                                Icon(Icons.Default.Category, contentDescription = "Change category")
+                            }
+                            IconButton(onClick = { showBulkTagDialog = true }, modifier = Modifier.testTag("bulk_tag_btn")) {
+                                Icon(Icons.Default.Tag, contentDescription = "Add tag")
+                            }
+                            IconButton(
+                                onClick = {
+                                    val toDelete = state.transactions.filter { it.id in selectedIds }
+                                    selectedIds.clear()
+                                    if (toDelete.isNotEmpty()) onDeleteBulkWithUndo(toDelete)
+                                },
+                                modifier = Modifier.testTag("bulk_delete_btn"),
+                            ) {
+                                Icon(Icons.Default.DeleteForever, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (filtered.isNotEmpty() && !inMultiSelect && showStaticGestureTip) {
             item {
                 Text(
-                    if (lang == "hi") "टिप: बदलने के लिए दाएं स्वाइप करें • हटाने के लिए बाएं स्वाइप करें"
-                    else "Tip: Swipe right to edit • Swipe left to delete (with Undo)",
+                    if (lang == "hi") "टिप: बदलने को दाएं • हटाने को बाएं स्वाइप करें • बहु-चयन के लिए दबाकर रखें"
+                    else "Tip: Swipe right to edit • left to delete • long-press for multi-select",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -254,9 +368,11 @@ fun TransactionsScreen(
         } else {
             items(filtered, key = { it.id }) { tx ->
                 val isDupe = tx.id in dupeIds
+                val isSelected = tx.id in selectedIds
                 val toMember = tx.toMemberId?.let { membersById[it]?.name?.substringBefore(" ") }
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = { value ->
+                        if (inMultiSelect) return@rememberSwipeToDismissBoxState false
                         when (value) {
                             SwipeToDismissBoxValue.StartToEnd -> {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -266,15 +382,21 @@ fun TransactionsScreen(
                             SwipeToDismissBoxValue.EndToStart -> {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onDeleteTxWithUndo(tx)
-                                true
+                                false // snap back so Undo re-inserting same tx.id never stays stuck on red chip
                             }
                             SwipeToDismissBoxValue.Settled -> false
                         }
                     },
                 )
 
+                fun toggleSelect() {
+                    if (isSelected) selectedIds.remove(tx.id) else selectedIds.add(tx.id)
+                }
+
                 SwipeToDismissBox(
                     state = dismissState,
+                    enableDismissFromStartToEnd = !inMultiSelect,
+                    enableDismissFromEndToStart = !inMultiSelect,
                     modifier = Modifier.animateItem().testTag("swipe_tx_${tx.id}"),
                     backgroundContent = {
                         val direction = dismissState.dismissDirection
@@ -308,10 +430,31 @@ fun TransactionsScreen(
                     },
                 ) {
                     SffCard(
-                        modifier = Modifier.clickable { onEditTx(tx) },
+                        containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .then(
+                                if (isSelected) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(extras.cardCornerRadius))
+                                else Modifier
+                            )
+                            .combinedClickable(
+                                onClick = {
+                                    if (inMultiSelect) toggleSelect() else onEditTx(tx)
+                                },
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    toggleSelect()
+                                },
+                            ),
                         contentPadding = 12.dp,
                     ) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            if (inMultiSelect) {
+                                Checkbox(
+                                    checked = isSelected,
+                                    onCheckedChange = { toggleSelect() },
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
                             CategoryIconBadge(tx.category, size = 40.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
@@ -324,7 +467,7 @@ fun TransactionsScreen(
                                 )
                                 Text(
                                     buildString {
-                                        append("${tx.date} • ${AppStrings.categoryLabel(tx.category, lang)} • ${tx.paymentMethod}")
+                                        append("${DateDisplayFormat.toDisplay(tx.date)} • ${AppStrings.categoryLabel(tx.category, lang)} • ${tx.paymentMethod}")
                                         if (toMember != null) append(" → $toMember")
                                         if (tx.taxSection.isNotBlank()) append(" • ${tx.taxSection}")
                                     },
@@ -340,6 +483,7 @@ fun TransactionsScreen(
                                             Surface(
                                                 shape = CircleShape,
                                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                             ) {
                                                 Text(
                                                     "#$tag",
@@ -456,7 +600,7 @@ fun TransactionsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "${tx.date} • ${Money.formatINR(tx.amountPaise, hide)}",
+                                "${DateDisplayFormat.toDisplay(tx.date)} • ${Money.formatINR(tx.amountPaise, hide)}",
                                 color = Color.White.copy(alpha = 0.8f),
                                 style = MaterialTheme.typography.labelSmall,
                             )
@@ -471,5 +615,89 @@ fun TransactionsScreen(
                 }
             }
         }
+    }
+
+    if (showBulkCategoryDialog && selectedIds.isNotEmpty()) {
+        val allCats = remember(state.customCategories) {
+            (EXPENSE_CATEGORIES + INCOME_CATEGORIES + SAVING_CATEGORIES + DEBT_CATEGORIES + state.customCategories.map { it.name }).distinct()
+        }
+        var chosenCat by remember { mutableStateOf(allCats.firstOrNull() ?: "Other") }
+        AlertDialog(
+            onDismissRequest = { showBulkCategoryDialog = false },
+            title = { Text(if (lang == "hi") "${selectedIds.size} की श्रेणी बदलें" else "Change Category (${selectedIds.size})") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(allCats) { cat ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { chosenCat = cat }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = chosenCat == cat, onClick = { chosenCat = cat })
+                            Spacer(Modifier.width(6.dp))
+                            Text(AppStrings.categoryLabel(cat, lang))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onBulkChangeCategory(selectedIds.toSet(), chosenCat)
+                        selectedIds.clear()
+                        showBulkCategoryDialog = false
+                    },
+                    modifier = Modifier.testTag("bulk_category_confirm_btn"),
+                ) { Text(AppStrings.tr("save", lang)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkCategoryDialog = false }) { Text(AppStrings.tr("cancel", lang)) }
+            },
+        )
+    }
+
+    if (showBulkTagDialog && selectedIds.isNotEmpty()) {
+        var newTag by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showBulkTagDialog = false },
+            title = { Text(if (lang == "hi") "${selectedIds.size} में #टैग जोड़ें" else "Add #Tag (${selectedIds.size})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newTag,
+                        onValueChange = { newTag = it },
+                        label = { Text(if (lang == "hi") "टैग नाम (जैसे: GoaTrip)" else "Tag name (e.g. GoaTrip)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("bulk_tag_input"),
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(QUICK_DEFAULT_TAGS) { t ->
+                            FilterChip(
+                                selected = newTag.equals(t, ignoreCase = true),
+                                onClick = { newTag = t },
+                                label = { Text("#$t") },
+                                shape = CircleShape,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newTag.trim().removePrefix("#").isNotBlank(),
+                    onClick = {
+                        onBulkAddTag(selectedIds.toSet(), newTag)
+                        selectedIds.clear()
+                        showBulkTagDialog = false
+                    },
+                    modifier = Modifier.testTag("bulk_tag_confirm_btn"),
+                ) { Text(AppStrings.tr("add", lang)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkTagDialog = false }) { Text(AppStrings.tr("cancel", lang)) }
+            },
+        )
     }
 }

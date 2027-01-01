@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -29,6 +31,7 @@ import com.example.domain.*
 import com.example.ui.components.EmptyHint
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
+import com.example.ui.components.SffDatePickerField
 import com.example.ui.theme.LocalSffTokens
 import java.time.LocalDate
 import java.util.UUID
@@ -53,6 +56,15 @@ fun SavingsScreen(
 
     val totalTarget = remember(state.goals) { state.goals.sumOf { it.targetPaise } }
     val totalSaved = remember(state.contributions) { state.contributions.sumOf { it.amountPaise } }
+    val emergencyRunway = remember(state, totalSaved) {
+        val nw = AccountingEngine.calculateNetWorth(state)
+        val emergencyGoalSaved = state.goals
+            .filter { it.category.contains("emergency", ignoreCase = true) || it.name.contains("emergency", ignoreCase = true) }
+            .sumOf { g -> state.contributions.filter { it.goalId == g.id }.sumOf { it.amountPaise } }
+        val liquidCorpus = (nw.liquidCashPaise.coerceAtLeast(0L) + emergencyGoalSaved).coerceAtLeast(0L)
+        val ym = java.time.YearMonth.now().toString()
+        PeriodAnalytics.calculateEmergencyRunway(liquidCorpus, state.transactions, ym, targetMonths = 6)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -62,7 +74,7 @@ fun SavingsScreen(
         item {
             SffCard(containerColor = MaterialTheme.colorScheme.primaryContainer) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(AppStrings.tr("total_saved_corpus", lang), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         MoneyText(totalSaved, hide, color = MaterialTheme.colorScheme.onPrimaryContainer, fontSizeSp = 24f, fontWeight = FontWeight.Bold)
                         Text(
@@ -76,6 +88,56 @@ fun SavingsScreen(
                         Spacer(Modifier.width(4.dp))
                         Text(AppStrings.tr("goal_label", lang))
                     }
+                }
+                if (emergencyRunway.avgMonthlyEssentialPaise > 0L) {
+                    val runwayColor = when (emergencyRunway.statusTier) {
+                        "strong" -> extras.positive
+                        "building" -> extras.warning
+                        else -> extras.alert
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f))
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().testTag("savings_emergency_runway"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (lang == "hi") "इमरजेंसी फ़ंड रनवे" else "Emergency Fund Runway",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = runwayColor.copy(alpha = 0.18f),
+                            contentColor = runwayColor,
+                        ) {
+                            Text(
+                                if (hide) "${Money.MASKED} / 6m"
+                                else if (lang == "hi") "${String.format(java.util.Locale.US, "%.1f", emergencyRunway.monthsCovered)} / 6 माह"
+                                else "${String.format(java.util.Locale.US, "%.1f", emergencyRunway.monthsCovered)} / 6 mo",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { emergencyRunway.progressPct },
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                        color = runwayColor,
+                        trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.18f),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (lang == "hi") "लिक्विड नकदी ${Money.formatINRCompact(emergencyRunway.liquidCorpusPaise, hide)} • ज़रूरी खर्च ~${Money.formatINRCompact(emergencyRunway.avgMonthlyEssentialPaise, hide)}/माह"
+                        else "Liquid ${Money.formatINRCompact(emergencyRunway.liquidCorpusPaise, hide)} • Essentials ~${Money.formatINRCompact(emergencyRunway.avgMonthlyEssentialPaise, hide)}/mo",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
+                    )
                 }
             }
         }
@@ -141,7 +203,7 @@ fun SavingsScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(goal.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("${goal.category} • $ownerLabel • ${goal.targetDate}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${goal.category} • $ownerLabel • ${DateDisplayFormat.toDisplay(goal.targetDate)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton(onClick = { onDeleteGoal(goal.id) }) {
                             Icon(Icons.Default.DeleteOutline, AppStrings.tr("delete", lang), Modifier.size(18.dp))
@@ -178,7 +240,7 @@ fun SavingsScreen(
                     AnimatedVisibility(visible = showSlider && remaining > 0L) {
                         val simPaise = Money.toPaise(monthlySimRupees.toDouble()).coerceAtLeast(100_00L)
                         val monthsNeeded = ceil(remaining.toDouble() / simPaise.toDouble()).toInt().coerceAtLeast(1)
-                        val finishDate = LocalDate.now().plusMonths(monthsNeeded.toLong()).toString()
+                        val finishDate = DateDisplayFormat.toDisplay(LocalDate.now().plusMonths(monthsNeeded.toLong()).toString())
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -231,7 +293,10 @@ fun SavingsScreen(
             onDismissRequest = { showNewGoal = false },
             title = { Text(AppStrings.tr("new_goal", lang)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(name, { name = it }, label = { Text(if (lang == "hi") "लक्ष्य का नाम" else "Goal Name") }, singleLine = true)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(GOAL_CATEGORIES) { c ->
@@ -239,7 +304,15 @@ fun SavingsScreen(
                         }
                     }
                     OutlinedTextField(target, { target = it }, label = { Text(if (lang == "hi") "लक्ष्य राशि (₹)" else "Target Amount (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(targetDate, { targetDate = it }, label = { Text(if (lang == "hi") "लक्ष्य तिथि (YYYY-MM-DD)" else "Target Date (YYYY-MM-DD)") }, singleLine = true)
+                    SffDatePickerField(
+                        isoDate = targetDate,
+                        onIsoDateSelected = { targetDate = it },
+                        label = if (lang == "hi") "लक्ष्य तिथि (DD-MM-YYYY)" else "Target Date (DD-MM-YYYY)",
+                        confirmLabel = AppStrings.tr("save", lang),
+                        cancelLabel = AppStrings.tr("cancel", lang),
+                        testTag = "goal_target_date_picker",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             },
             confirmButton = {
@@ -264,7 +337,10 @@ fun SavingsScreen(
             onDismissRequest = { contribGoal = null },
             title = { Text("${AppStrings.tr("contribute", lang)} • ${g.name}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(amount, { amount = it }, label = { Text(if (lang == "hi") "राशि (₹)" else "Amount (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                     OutlinedTextField(note, { note = it }, label = { Text(if (lang == "hi") "नोट (वैकल्पिक)" else "Note (optional)") }, singleLine = true)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

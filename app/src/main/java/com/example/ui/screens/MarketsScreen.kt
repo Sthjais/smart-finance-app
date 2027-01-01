@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.AppStrings
 import com.example.domain.HouseholdState
 import com.example.domain.Money
+import com.example.service.MarketDataClient
 import com.example.ui.components.EmptyHint
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
@@ -36,7 +37,7 @@ fun MarketsScreen(
     val investedHoldings = remember(state.investments) { state.investments.filter { it.investedPaise > 0L || it.units > 0.0 } }
     val syncedStr = remember(ov.fetchedAt) {
         if (ov.fetchedAt <= 0L) AppStrings.tr("offline_cached", lang)
-        else SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(ov.fetchedAt))
+        else SimpleDateFormat("dd-MM-yyyy, hh:mm a", Locale.getDefault()).format(Date(ov.fetchedAt))
     }
 
     LazyColumn(
@@ -77,12 +78,36 @@ fun MarketsScreen(
             Text(AppStrings.tr("precious_metals", lang), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
         item {
+            val gold22kPerGram = remember(ov.gold24kPerGramPaise) {
+                MarketDataClient.computeGold22kPerGramPaise(ov.gold24kPerGramPaise)
+            }
             SffCard {
-                MetalRow("Gold 24K", "1g", ov.gold24kPerGramPaise, "10g", ov.gold24kPerGramPaise * 10L, GoldMetal, hide)
+                MetalRow(
+                    if (lang == "hi") "सोना 24K (999)" else "Gold 24K (999)",
+                    "1g", ov.gold24kPerGramPaise, "10g", ov.gold24kPerGramPaise * 10L, GoldMetal, hide,
+                )
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                MetalRow("Silver 999", "1g", ov.silver999PerGramPaise, "1kg", ov.silver999PerGramPaise * 1000L, SilverMetal, hide)
+                MetalRow(
+                    if (lang == "hi") "सोना 22K (916)" else "Gold 22K (916)",
+                    "1g", gold22kPerGram, "10g", gold22kPerGram * 10L, GoldMetal.copy(alpha = 0.85f), hide,
+                )
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                MetalRow("Platinum", "1g", ov.platinumPerGramPaise, "10g", ov.platinumPerGramPaise * 10L, PlatinumMetal, hide)
+                MetalRow(
+                    if (lang == "hi") "चांदी 999" else "Silver 999",
+                    "1g", ov.silver999PerGramPaise, "1kg", ov.silver999PerGramPaise * 1000L, SilverMetal, hide,
+                )
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                MetalRow(
+                    if (lang == "hi") "प्लैटिनम" else "Platinum",
+                    "1g", ov.platinumPerGramPaise, "10g", ov.platinumPerGramPaise * 10L, PlatinumMetal, hide,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (lang == "hi") "अनुमानित भारतीय खुदरा दर (अंतर्राष्ट्रीय स्पॉट + 6% आयात शुल्क + 3% GST)। जौहरी की मेकिंग चार्ज अलग हो सकती है।"
+                    else "Est. India retail bullion (intl. spot + 6% import duty + 3% GST). Jeweller making charges vary.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

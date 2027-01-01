@@ -42,7 +42,7 @@ fun MoreHubScreen(
         add(HubItem(MoreScreen.INSIGHTS, "insights", "Offline rule-based alerts & subscription hikes", Icons.Default.Lightbulb))
         add(HubItem(MoreScreen.REPORTS_EXPORT, "reports_export", "Net Worth hero, summary card & Excel / PDF / CSV", Icons.Default.Description))
         add(HubItem(MoreScreen.USER_GUIDE, "user_guide", "Step-by-step instructions, voice examples & tips", Icons.Default.MenuBook))
-        add(HubItem(MoreScreen.SETTINGS, "settings_privacy", "7 themes, Hindi, font size, backup & reset", Icons.Default.Settings))
+        add(HubItem(MoreScreen.SETTINGS, "settings_privacy", "6 themes incl. Glass, Hindi, font size, tour & backup", Icons.Default.Settings))
     }
 
     LazyColumn(

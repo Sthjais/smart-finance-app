@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AppStrings
+import com.example.domain.DateDisplayFormat
 import com.example.domain.Money
 import com.example.domain.TxRecord
 import com.example.ui.components.AnimatedMoneyText
@@ -483,6 +484,7 @@ private fun MoneyScoreBreakdownDialog(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
                     Text(
                         if (isHi) "बेस स्कोर 40 अंक है। 25%+ बचत, 20% से कम EMI और 50% से कम खर्च पर पूरा 100/100 स्कोर मिलता है।"
@@ -567,15 +569,27 @@ private fun QuickActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val radius = LocalSffTokens.current.cardCornerRadius
+    val extras = LocalSffTokens.current
+    val radius = extras.cardCornerRadius
+    val tileBg = if (extras.isGlass) {
+        (if (extras.isDark) Color(0xFF0F203A) else Color.White).copy(alpha = if (extras.isDark) 0.64f else 0.76f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val tileBorder = if (extras.isGlass) {
+        if (extras.isDark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.90f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
     Surface(
         modifier = modifier
             .height(74.dp)
             .clip(RoundedCornerShape(radius))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(radius))
+            .border(1.dp, tileBorder, RoundedCornerShape(radius))
             .clickable(onClick = onClick)
             .testTag(tag),
-        color = MaterialTheme.colorScheme.surface,
+        color = tileBg,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier.fillMaxSize().padding(vertical = 8.dp, horizontal = 4.dp),
@@ -767,7 +781,7 @@ fun TopMerchantsCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "${tx.category} • ${tx.date} • ${tx.paymentMethod}",
+                            "${tx.category} • ${DateDisplayFormat.toDisplay(tx.date)} • ${tx.paymentMethod}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -853,13 +867,23 @@ fun LoanRepaymentBlockCard(
         if (activeLoanCount > 0) {
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), color = extras.positive.copy(alpha = 0.10f)) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = extras.positive.copy(alpha = 0.10f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
                     Column(Modifier.padding(12.dp)) {
                         Text(AppStrings.tr("repaid_so_far", language), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         MoneyText(totalRepaid, hideAmounts, color = extras.positive, fontSizeSp = 16f, fontWeight = FontWeight.Bold, compact = true)
                     }
                 }
-                Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), color = extras.warning.copy(alpha = 0.12f)) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = extras.warning.copy(alpha = 0.12f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
                     Column(Modifier.padding(12.dp)) {
                         Text(AppStrings.tr("pending_balance", language), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         MoneyText(totalPendingPaise, hideAmounts, color = extras.warning, fontSizeSp = 16f, fontWeight = FontWeight.Bold, compact = true)
@@ -967,6 +991,9 @@ fun ExpenseDonutCard(
         )
         ThemePaletteIds.EMERALD_FOREST -> listOf(
             Color(0xFF047857), Color(0xFF0D9488), Color(0xFF65A30D), Color(0xFFD97706), Color(0xFFE11D48), Color(0xFF0284C7),
+        )
+        ThemePaletteIds.GLASS -> listOf(
+            Color(0xFF06B6D4), Color(0xFF6366F1), Color(0xFF10B981), Color(0xFFF43F5E), Color(0xFFA855F7), Color(0xFFF59E0B),
         )
         else -> listOf(
             Color(0xFF2563EB), Color(0xFF10B981), Color(0xFFF59E0B), Color(0xFFEF4444), Color(0xFF0EA5E9), Color(0xFF7C3AED),

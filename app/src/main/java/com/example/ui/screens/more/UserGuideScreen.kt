@@ -202,6 +202,7 @@ fun UserGuideScreen() {
                                 Surface(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    contentColor = MaterialTheme.colorScheme.primary,
                                 ) {
                                     Text(
                                         "${sIdx + 1}",

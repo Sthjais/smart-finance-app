@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
@@ -42,16 +44,77 @@ fun SffCard(
     val extras = LocalSffTokens.current
     val radius = extras.cardCornerRadius
     val shape = RoundedCornerShape(radius)
+    val isDefaultSurface = containerColor == MaterialTheme.colorScheme.surface
+    val isTranslucentTint = !isDefaultSurface && containerColor.alpha < 0.5f
+
+    val effectiveContainer = if (extras.isGlass) {
+        when {
+            isDefaultSurface -> {
+                if (extras.isDark) Color(0xFF0F203A).copy(alpha = 0.66f)
+                else Color.White.copy(alpha = 0.76f)
+            }
+            isTranslucentTint -> {
+                // Blend subtle alert/status tint over a dark/light frosted base so it glows softly
+                // instead of inflating to an opaque mustard/pink block that washes out text.
+                val tintAlpha = (containerColor.alpha * if (extras.isDark) 1.6f else 1.25f)
+                    .coerceIn(0.14f, 0.28f)
+                val frostedBase = if (extras.isDark) Color(0xFF0F203A).copy(alpha = 0.70f)
+                else Color.White.copy(alpha = 0.80f)
+                containerColor.copy(alpha = tintAlpha).compositeOver(frostedBase)
+            }
+            else -> {
+                containerColor.copy(alpha = if (extras.isDark) 0.78f else 0.86f)
+            }
+        }
+    } else {
+        containerColor
+    }
+
+    val effectiveContentColor = when {
+        isDefaultSurface -> MaterialTheme.colorScheme.onSurface
+        isTranslucentTint -> MaterialTheme.colorScheme.onSurface
+        else -> {
+            // Resolve content color from the opaque base color so translucent Glass containers
+            // never cause Material3's contentColorFor() to fall back to pure Color.Black.
+            MaterialTheme.colorScheme.contentColorFor(containerColor.copy(alpha = 1f))
+                .takeOrElse { MaterialTheme.colorScheme.onSurface }
+        }
+    }
+
+    val borderColor = if (extras.isGlass) {
+        when {
+            isTranslucentTint -> containerColor.copy(alpha = if (extras.isDark) 0.48f else 0.55f)
+            extras.isDark -> Color.White.copy(alpha = 0.22f)
+            else -> Color.White.copy(alpha = 0.92f)
+        }
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (!extras.isDark) Modifier.shadow(elevation = 4.dp, shape = shape, ambientColor = Color.Black.copy(alpha = 0.06f), spotColor = Color.Black.copy(alpha = 0.05f))
-                else Modifier
+                when {
+                    extras.isGlass && !extras.isDark -> Modifier.shadow(
+                        elevation = 6.dp,
+                        shape = shape,
+                        ambientColor = Color(0xFF0284C7).copy(alpha = 0.14f),
+                        spotColor = Color(0xFF0284C7).copy(alpha = 0.10f),
+                    )
+                    !extras.isDark && !extras.isGlass -> Modifier.shadow(
+                        elevation = 4.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = 0.06f),
+                        spotColor = Color.Black.copy(alpha = 0.05f),
+                    )
+                    else -> Modifier
+                }
             )
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+            .border(1.dp, borderColor, shape),
         shape = shape,
-        color = containerColor,
+        color = effectiveContainer,
+        contentColor = effectiveContentColor,
         tonalElevation = 0.dp,
     ) {
         Column(modifier = Modifier.padding(contentPadding), content = content)
