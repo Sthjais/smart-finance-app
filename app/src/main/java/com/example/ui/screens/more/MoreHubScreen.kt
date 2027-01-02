@@ -30,7 +30,7 @@ fun MoreHubScreen(
     val items = buildList {
         add(HubItem(MoreScreen.FAMILY, "family_mgmt", "Members, PIN locks & multi-device sync merge", Icons.Default.Groups))
         add(HubItem(MoreScreen.BILL_SPLIT, "bill_split", "Split family bills & group tours with debt simplifier", Icons.Default.CallSplit))
-        add(HubItem(MoreScreen.DEBT, "debt_loans", "EMIs, Snowball vs Avalanche & amortization", Icons.Default.CreditCard))
+        add(HubItem(MoreScreen.DEBT, "debt_loans", "EMIs, loan-closing planner & prepay", Icons.Default.CreditCard))
         add(HubItem(MoreScreen.INVESTMENTS, "investments", "FD, PPF, NPS, MF (AMFI search), Stocks, Gold", Icons.Default.TrendingUp))
         if (!showMarketsTab) {
             add(HubItem(MoreScreen.MARKETS, "tab_markets", "Live INR gold, silver, Nifty, Sensex & FX rates", Icons.Default.ShowChart))

@@ -653,6 +653,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         actualAmountPaise: Long = bill.amountPaise,
         paidDateIso: String = LocalDate.now().toString(),
         logToLedger: Boolean = true,
+        showBanner: Boolean = true,
     ) = viewModelScope.launch {
         val effectiveDate = paidDateIso.trim().ifBlank { LocalDate.now().toString() }
         val effectiveAmount = actualAmountPaise.coerceAtLeast(0L)
@@ -660,6 +661,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         val postedNotes = mutableListOf<String>()
 
         // 1. Auto-post matching transaction to Ledger when opted in and amount > 0
+        var postedTxId: String? = null
         if (logToLedger && effectiveAmount > 0L) {
             val txType = when (bill.category) {
                 "EMI", "Credit Card" -> TxType.DEBT_PAYMENT.key
@@ -675,9 +677,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 else -> bill.category
             }
             val memberId = bill.memberId ?: currentState.members.firstOrNull()?.id.orEmpty()
+            val txId = "bill_${bill.id}_$effectiveDate"
+            postedTxId = txId
             repo.upsertTransaction(
                 TxRecord(
-                    id = "bill_${bill.id}_$effectiveDate",
+                    id = txId,
                     date = effectiveDate,
                     type = txType,
                     amountPaise = effectiveAmount,
@@ -690,13 +694,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             )
             postedNotes.add("logged ${Money.formatINR(effectiveAmount, currentState.settings.hideAmounts)}")
         }
-
         // 2. If EMI bill matches an active loan, reduce principal balance & pending EMIs
+        var previousLoanSnapshot: LoanRecord? = null
         if (logToLedger && effectiveAmount > 0L && bill.category == "EMI") {
             val matched = currentState.loans.firstOrNull {
                 bill.title.contains(it.name, true) || it.name.contains(bill.title.replace(" EMI", ""), true) || it.emiPaise == bill.amountPaise
             }
             if (matched != null && matched.remainingPaise > 0L) {
+                previousLoanSnapshot = matched
                 val monthlyRate = matched.annualInterestPct / 12.0 / 100.0
                 val interestPart = (matched.remainingPaise * monthlyRate).roundToLong()
                 val principalReduction = max(0L, effectiveAmount - interestPart).coerceAtMost(matched.remainingPaise)
@@ -710,6 +715,16 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+        // Save undo snapshot persistently so accidental Mark Paid taps can be reversed even after app restart
+        BillUndoPrefs.save(
+            getApplication(),
+            BillUndoSnapshot(
+                previousBill = bill,
+                postedTxId = postedTxId,
+                previousLoan = previousLoanSnapshot,
+            ),
+        )
+
         // 3. Advance recurring due date or mark once-off paid
         if (bill.recurrence == "once") {
             repo.upsertBillDeadline(bill.copy(isPaid = true, paidDate = effectiveDate))
@@ -718,10 +733,42 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             repo.upsertBillDeadline(bill.copy(dueDate = nextDue, isPaid = false, paidDate = effectiveDate))
             postedNotes.add("next due ${DateDisplayFormat.toDisplay(nextDue)}")
         }
-        showMessage("Paid ${bill.title}" + if (postedNotes.isNotEmpty()) " (${postedNotes.joinToString(", ")})" else "")
+        if (showBanner) {
+            showMessage("Paid ${bill.title}" + if (postedNotes.isNotEmpty()) " (${postedNotes.joinToString(", ")})" else "")
+        }
+    }
+
+    fun undoLastMarkBillPaid() = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val snap = BillUndoPrefs.getLast(ctx) ?: return@launch
+        BillUndoPrefs.remove(ctx, snap.previousBill.id)
+        repo.upsertBillDeadline(snap.previousBill)
+        snap.postedTxId?.let { repo.deleteTransaction(it) }
+        snap.previousLoan?.let { repo.upsertLoan(it) }
+        showMessage("Undid payment for ${snap.previousBill.title}")
+    }
+
+    fun markBillUnpaid(bill: BillDeadline) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val undoSnap = BillUndoPrefs.getForBill(ctx, bill.id)
+        if (undoSnap != null) {
+            BillUndoPrefs.remove(ctx, bill.id)
+            repo.upsertBillDeadline(undoSnap.previousBill)
+            undoSnap.postedTxId?.let { repo.deleteTransaction(it) }
+            undoSnap.previousLoan?.let { repo.upsertLoan(it) }
+            showMessage("Reverted ${bill.title} to Unpaid")
+        } else {
+            val txId = bill.paidDate?.let { "bill_${bill.id}_$it" }
+            if (txId != null) {
+                repo.deleteTransaction(txId)
+            }
+            repo.upsertBillDeadline(bill.copy(isPaid = false, paidDate = null))
+            showMessage("Marked ${bill.title} as Unpaid")
+        }
     }
 
     fun deleteBillDeadline(id: String) = viewModelScope.launch {
+        BillUndoPrefs.remove(getApplication(), id)
         repo.deleteBillDeadline(id)
     }
 

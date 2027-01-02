@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.domain.*
 import com.example.service.BiometricHelper
 import com.example.service.MorningAlertScheduler
@@ -1315,6 +1316,14 @@ fun SettingsScreen(
                     else "Local Room SQLite database: $dbSizeKb KB • Android Auto Backup enabled • All 15 tables + settings backed up (no receipts)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (lang == "hi") "ऐप संस्करण: v${BuildConfig.VERSION_NAME} (बिल्ड ${BuildConfig.VERSION_CODE}) • बिना डेटा खोए अपडेट के लिए समान साइनिंग की / Play Store ट्रैक उपयोग करें; पुनः इंस्टॉल से पहले AES-256 बैकअप लें।"
+                    else "App Version: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • Use the same signing key / Play Store track for seamless updates; export an AES-256 backup before reinstalling.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("app_version_update_info"),
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

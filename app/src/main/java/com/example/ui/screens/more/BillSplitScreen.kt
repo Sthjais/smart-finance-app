@@ -34,6 +34,7 @@ import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.EmptyHint
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
+import com.example.ui.components.SffFormDialog
 import com.example.ui.components.UpiQrDialog
 import com.example.ui.components.launchUpiPayIntent
 import com.example.ui.theme.LocalSffTokens
@@ -41,6 +42,7 @@ import java.time.LocalDate
 import java.util.UUID
 import kotlin.math.abs
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BillSplitScreen(
     state: HouseholdState,
@@ -61,6 +63,7 @@ fun BillSplitScreen(
     }
     var showNewGroup by remember { mutableStateOf(false) }
     var showAddExpense by remember { mutableStateOf(false) }
+    var editingExpense by remember { mutableStateOf<SplitExpense?>(null) }
     var showShareLangDialog by remember { mutableStateOf(false) }
     var showEditUpiDialog by remember { mutableStateOf(false) }
     var qrTarget by remember { mutableStateOf<Triple<String, String, Long>?>(null) } // payee, upiId, amountPaise
@@ -230,7 +233,7 @@ fun BillSplitScreen(
 
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                onClick = { showAddExpense = true },
+                                onClick = { editingExpense = null; showAddExpense = true },
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(containerColor = extras.heroText, contentColor = extras.heroStart),
                                 modifier = Modifier.weight(1f).testTag("split_add_expense_btn"),
@@ -490,6 +493,14 @@ fun BillSplitScreen(
                                 fontSizeSp = 15f,
                                 fontWeight = FontWeight.Bold,
                             )
+                            if (!exp.isSettlement) {
+                                IconButton(
+                                    onClick = { editingExpense = exp; showAddExpense = true },
+                                    modifier = Modifier.testTag("edit_split_exp_btn_${exp.id}"),
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit expense", modifier = Modifier.size(18.dp))
+                                }
+                            }
                             IconButton(onClick = { onDeleteExpense(exp.id) }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(18.dp))
                             }
@@ -508,45 +519,9 @@ fun BillSplitScreen(
         var participantsText by remember {
             mutableStateOf(state.members.joinToString(", ") { it.name.substringBefore(" ") })
         }
-        AlertDialog(
+        SffFormDialog(
             onDismissRequest = { showNewGroup = false },
             title = { Text(if (lang == "hi") "नया बिल स्प्लिट ग्रुप / टूर" else "New Split Group / Tour") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text(if (lang == "hi") "नाम (जैसे: गोवा टूर 2026)" else "Name (e.g. Goa Trip 2026)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("split_group_name_input"),
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("tour" to "Tour/Trip", "family" to "Family", "roommates" to "Flat", "event" to "Event")) { (k, lbl) ->
-                            FilterChip(
-                                selected = kind == k,
-                                onClick = {
-                                    kind = k
-                                    if (k == "family") {
-                                        participantsText = state.members.joinToString(", ") { it.name.substringBefore(" ") }
-                                    }
-                                },
-                                label = { Text(lbl) },
-                                shape = CircleShape,
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = participantsText,
-                        onValueChange = { participantsText = it },
-                        label = { Text(if (lang == "hi") "सदस्य (कॉमा से अलग लिखें)" else "Members (comma separated)") },
-                        placeholder = { Text("Rahul, Priya, Aman, Neha") },
-                        modifier = Modifier.fillMaxWidth().testTag("split_group_members_input"),
-                    )
-                }
-            },
             confirmButton = {
                 Button(
                     enabled = name.trim().isNotBlank() && participantsText.split(",").count { it.trim().isNotBlank() } >= 2,
@@ -565,85 +540,92 @@ fun BillSplitScreen(
                 ) { Text(AppStrings.tr("save", lang)) }
             },
             dismissButton = { TextButton(onClick = { showNewGroup = false }) { Text(AppStrings.tr("cancel", lang)) } },
-        )
+        ) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text(if (lang == "hi") "नाम (जैसे: गोवा टूर 2026)" else "Name (e.g. Goa Trip 2026)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("split_group_name_input"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf("tour" to "Tour/Trip", "family" to "Family", "roommates" to "Flat", "event" to "Event").forEach { (k, lbl) ->
+                    FilterChip(
+                        selected = kind == k,
+                        onClick = {
+                            kind = k
+                            if (k == "family") {
+                                participantsText = state.members.joinToString(", ") { it.name.substringBefore(" ") }
+                            }
+                        },
+                        label = { Text(lbl) },
+                        shape = CircleShape,
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = participantsText,
+                onValueChange = { participantsText = it },
+                label = { Text(if (lang == "hi") "सदस्य (कॉमा से अलग लिखें)" else "Members (comma separated)") },
+                placeholder = { Text("Rahul, Priya, Aman, Neha") },
+                modifier = Modifier.fillMaxWidth().testTag("split_group_members_input"),
+            )
+        }
     }
 
-    // Add Split Expense Dialog
+    // Add / Edit Split Expense Dialog (keyboard-safe with pinned actions & wrapped member chips)
     if (showAddExpense && activeGroup != null) {
+        val editing = editingExpense
         val allParticipants = activeGroup.participants
-        var title by remember { mutableStateOf("") }
-        var amountText by remember { mutableStateOf("") }
-        var paidBy by remember { mutableStateOf(allParticipants.firstOrNull().orEmpty()) }
-        var splitMode by remember { mutableStateOf("equal") } // equal | custom | percent
-        var category by remember { mutableStateOf(if (activeGroup.kind == "tour") "Travel" else "Dining & Food") }
-        var includedSet by remember { mutableStateOf(allParticipants.toSet()) }
-        val customValues = remember { mutableStateMapOf<String, String>() }
-
-        AlertDialog(
-            onDismissRequest = { showAddExpense = false },
-            title = { Text(if (lang == "hi") "साझा बिल जोड़ें" else "Add Shared Expense") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(title, { title = it }, label = { Text(if (lang == "hi") "विवरण (जैसे: होटल बुकिंग)" else "Title (e.g. Hotel Booking)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("split_exp_title_input"))
-                    OutlinedTextField(amountText, { amountText = it }, label = { Text("Amount (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth().testTag("split_exp_amount_input"))
-
-                    Text(if (lang == "hi") "किसने भुगतान किया?" else "Paid By", style = MaterialTheme.typography.labelSmall)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(allParticipants) { p ->
-                            FilterChip(selected = paidBy == p, onClick = { paidBy = p }, label = { Text(p) }, shape = CircleShape)
-                        }
-                    }
-
-                    Text(if (lang == "hi") "विभाजन प्रकार" else "Split Mode", style = MaterialTheme.typography.labelSmall)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("equal" to "Equal", "custom" to "Custom ₹", "percent" to "Percent %")) { (k, lbl) ->
-                            FilterChip(selected = splitMode == k, onClick = { splitMode = k }, label = { Text(lbl) }, shape = CircleShape)
-                        }
-                    }
-
-                    Text(if (lang == "hi") "कौन शामिल है?" else "Split Between", style = MaterialTheme.typography.labelSmall)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(allParticipants) { p ->
-                            val on = p in includedSet
-                            FilterChip(
-                                selected = on,
-                                onClick = {
-                                    includedSet = if (on && includedSet.size > 1) includedSet - p else includedSet + p
-                                },
-                                label = { Text(p) },
-                                shape = CircleShape,
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(visible = splitMode != "equal") {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            includedSet.forEach { p ->
-                                OutlinedTextField(
-                                    value = customValues[p] ?: "",
-                                    onValueChange = { customValues[p] = it },
-                                    label = { Text("$p (${if (splitMode == "percent") "%" else "₹"})") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-                    }
-
-                    Text(if (lang == "hi") "श्रेणी" else "Category", style = MaterialTheme.typography.labelSmall)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("Travel", "Dining & Food", "Groceries", "Transport & Fuel", "Entertainment", "Other")) { c ->
-                            FilterChip(selected = category == c, onClick = { category = c }, label = { Text(AppStrings.categoryLabel(c, lang)) }, shape = CircleShape)
-                        }
+        var title by remember(editing?.id) { mutableStateOf(editing?.title.orEmpty()) }
+        var amountText by remember(editing?.id) {
+            mutableStateOf(
+                editing?.amountPaise?.takeIf { it > 0L }?.let { AmountCalculator.formatEditableRupees(it) }.orEmpty()
+            )
+        }
+        var paidBy by remember(editing?.id) {
+            mutableStateOf(editing?.paidBy?.takeIf { it in allParticipants } ?: allParticipants.firstOrNull().orEmpty())
+        }
+        var splitMode by remember(editing?.id) { mutableStateOf(editing?.splitMode ?: "equal") } // equal | custom | percent
+        var category by remember(editing?.id) {
+            mutableStateOf(editing?.category ?: if (activeGroup.kind == "tour") "Travel" else "Dining & Food")
+        }
+        var includedSet by remember(editing?.id) {
+            val fromExp = editing?.participantsCsv?.split(",")?.map { it.trim() }?.filter { it in allParticipants }?.toSet()
+            mutableStateOf(if (!fromExp.isNullOrEmpty()) fromExp else allParticipants.toSet())
+        }
+        val customValues = remember(editing?.id) {
+            mutableStateMapOf<String, String>().apply {
+                if (editing != null && editing.splitsSpec.isNotBlank()) {
+                    SplitEngine.parseSplitsSpec(editing.splitsSpec).forEach { (k, v) ->
+                        put(k, if (v % 1.0 == 0.0) "%.0f".format(v) else "%.2f".format(v))
                     }
                 }
+            }
+        }
+        val paise = Money.parseRupeesToPaise(amountText)
+        val assignedCustom = includedSet.sumOf { p ->
+            if (splitMode == "percent") (customValues[p]?.toDoubleOrNull() ?: 0.0)
+            else (Money.parseRupeesToPaise(customValues[p].orEmpty()) / 100.0)
+        }
+        val targetCustom = if (splitMode == "percent") 100.0 else (paise / 100.0)
+        val diffCustom = targetCustom - assignedCustom
+
+        SffFormDialog(
+            onDismissRequest = { showAddExpense = false; editingExpense = null },
+            title = {
+                Text(
+                    if (editing == null) {
+                        if (lang == "hi") "साझा बिल जोड़ें" else "Add Shared Expense"
+                    } else {
+                        if (lang == "hi") "साझा बिल बदलें" else "Edit Shared Expense"
+                    }
+                )
             },
             confirmButton = {
-                val paise = Money.parseRupeesToPaise(amountText)
                 Button(
                     enabled = title.trim().isNotBlank() && paise > 0L && includedSet.isNotEmpty(),
                     onClick = {
@@ -655,7 +637,7 @@ fun BillSplitScreen(
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onSaveExpense(
                             SplitExpense(
-                                id = "se_${UUID.randomUUID().toString().take(8)}",
+                                id = editing?.id ?: "se_${UUID.randomUUID().toString().take(8)}",
                                 groupId = activeGroup.id,
                                 title = title.trim(),
                                 amountPaise = paise,
@@ -664,16 +646,137 @@ fun BillSplitScreen(
                                 splitsSpec = spec,
                                 participantsCsv = includedSet.joinToString(", "),
                                 category = category,
-                                date = LocalDate.now().toString(),
+                                date = editing?.date ?: LocalDate.now().toString(),
                             )
                         )
                         showAddExpense = false
+                        editingExpense = null
                     },
                     modifier = Modifier.testTag("split_save_expense_btn"),
                 ) { Text(AppStrings.tr("save", lang)) }
             },
-            dismissButton = { TextButton(onClick = { showAddExpense = false }) { Text(AppStrings.tr("cancel", lang)) } },
-        )
+            dismissButton = {
+                TextButton(onClick = { showAddExpense = false; editingExpense = null }) {
+                    Text(AppStrings.tr("cancel", lang))
+                }
+            },
+        ) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text(if (lang == "hi") "विवरण (जैसे: होटल बुकिंग)" else "Title (e.g. Hotel Booking)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("split_exp_title_input"),
+            )
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { amountText = it },
+                label = { Text("Amount (₹)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("split_exp_amount_input"),
+            )
+
+            Text(if (lang == "hi") "किसने भुगतान किया?" else "Paid By", style = MaterialTheme.typography.labelSmall)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                allParticipants.forEach { p ->
+                    FilterChip(
+                        selected = paidBy == p,
+                        onClick = { paidBy = p },
+                        label = { Text(p) },
+                        shape = CircleShape,
+                    )
+                }
+            }
+
+            Text(if (lang == "hi") "विभाजन प्रकार" else "Split Mode", style = MaterialTheme.typography.labelSmall)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                listOf("equal" to "Equal", "custom" to "Custom ₹", "percent" to "Percent %").forEach { (k, lbl) ->
+                    FilterChip(
+                        selected = splitMode == k,
+                        onClick = { splitMode = k },
+                        label = { Text(lbl) },
+                        shape = CircleShape,
+                    )
+                }
+            }
+
+            Text(if (lang == "hi") "कौन शामिल है?" else "Split Between", style = MaterialTheme.typography.labelSmall)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                allParticipants.forEach { p ->
+                    val on = p in includedSet
+                    FilterChip(
+                        selected = on,
+                        onClick = {
+                            includedSet = if (on && includedSet.size > 1) includedSet - p else includedSet + p
+                        },
+                        label = { Text(p) },
+                        shape = CircleShape,
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = splitMode != "equal") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isBalanced = abs(diffCustom) < 0.05 && (splitMode == "percent" || paise > 0L)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isBalanced) extras.positive.copy(alpha = 0.14f) else MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = if (isBalanced) extras.positive else MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.fillMaxWidth().testTag("split_balance_status"),
+                    ) {
+                        val statusText = if (splitMode == "percent") {
+                            if (isBalanced) "Total assigned: 100% ✓"
+                            else "Assigned: ${"%.1f".format(assignedCustom)}% • Left: ${"%.1f".format(diffCustom)}%"
+                        } else {
+                            if (isBalanced) "Assigned: ${Money.formatINR(paise, false)} ✓"
+                            else "Assigned: ₹${"%.0f".format(assignedCustom)} / ₹${"%.0f".format(targetCustom)} (Left: ₹${"%.0f".format(diffCustom)})"
+                        }
+                        Text(
+                            statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    allParticipants.filter { it in includedSet }.forEach { p ->
+                        OutlinedTextField(
+                            value = customValues[p] ?: "",
+                            onValueChange = { customValues[p] = it },
+                            label = { Text("$p (${if (splitMode == "percent") "%" else "₹"})") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("split_custom_input_$p"),
+                        )
+                    }
+                }
+            }
+
+            Text(if (lang == "hi") "श्रेणी" else "Category", style = MaterialTheme.typography.labelSmall)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                listOf("Travel", "Dining & Food", "Groceries", "Transport & Fuel", "Entertainment", "Other").forEach { c ->
+                    FilterChip(
+                        selected = category == c,
+                        onClick = { category = c },
+                        label = { Text(AppStrings.categoryLabel(c, lang)) },
+                        shape = CircleShape,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
     }
 
     if (showShareLangDialog && activeGroup != null && summary != null) {
@@ -727,38 +830,9 @@ fun BillSplitScreen(
                 activeGroup.participants.forEach { p -> put(p, upiByPerson[p].orEmpty()) }
             }
         }
-        AlertDialog(
+        SffFormDialog(
             onDismissRequest = { showEditUpiDialog = false },
             title = { Text(if (lang == "hi") "सदस्य UPI IDs" else "Member UPI IDs", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        if (lang == "hi") "वैकल्पिक — शेयर और QR में सीधा UPI लिंक जुड़ जाएगा।"
-                        else "Optional — adds direct Pay UPI links & QR codes to settlements.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    activeGroup.participants.forEach { person ->
-                        val valStr = draftMap[person].orEmpty()
-                        val isBad = valStr.isNotBlank() && !SplitUpiPrefs.isValidUpiId(valStr)
-                        OutlinedTextField(
-                            value = valStr,
-                            onValueChange = { draftMap[person] = it },
-                            label = { Text(person) },
-                            placeholder = { Text("name@upi") },
-                            isError = isBad,
-                            supportingText = if (isBad) {
-                                { Text(if (lang == "hi") "मान्य UPI ID लिखें (जैसे abc@okaxis)" else "Enter valid UPI ID (e.g. name@okaxis)") }
-                            } else null,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("split_upi_input_$person"),
-                        )
-                    }
-                }
-            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -775,7 +849,30 @@ fun BillSplitScreen(
             dismissButton = {
                 TextButton(onClick = { showEditUpiDialog = false }) { Text(AppStrings.tr("cancel", lang)) }
             },
-        )
+        ) {
+            Text(
+                if (lang == "hi") "वैकल्पिक — शेयर और QR में सीधा UPI लिंक जुड़ जाएगा।"
+                else "Optional — adds direct Pay UPI links & QR codes to settlements.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            activeGroup.participants.forEach { person ->
+                val valStr = draftMap[person].orEmpty()
+                val isBad = valStr.isNotBlank() && !SplitUpiPrefs.isValidUpiId(valStr)
+                OutlinedTextField(
+                    value = valStr,
+                    onValueChange = { draftMap[person] = it },
+                    label = { Text(person) },
+                    placeholder = { Text("name@upi") },
+                    isError = isBad,
+                    supportingText = if (isBad) {
+                        { Text(if (lang == "hi") "मान्य UPI ID लिखें (जैसे abc@okaxis)" else "Enter valid UPI ID (e.g. name@okaxis)") }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("split_upi_input_$person"),
+                )
+            }
+        }
     }
 
     qrTarget?.let { (payee, upiId, amtPaise) ->

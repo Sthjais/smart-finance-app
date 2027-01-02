@@ -28,6 +28,7 @@ import com.example.ui.components.EmptyHint
 import com.example.ui.components.MemberAvatar
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
+import com.example.ui.components.SffFormDialog
 import com.example.ui.theme.LocalSffTokens
 import java.util.UUID
 
@@ -120,21 +121,9 @@ fun FamilyManagementScreen(
         val colors = listOf(0xFF047857L, 0xFF0D9488L, 0xFFD97706L, 0xFF2563EBL, 0xFFE11D48L, 0xFF7C3AEDL)
         var colorHex by remember { mutableStateOf(editing?.avatarColorHex ?: colors[state.members.size % colors.size]) }
 
-        AlertDialog(
+        SffFormDialog(
             onDismissRequest = { showAdd = false },
             title = { Text(if (editing == null) "Add Family Member" else "Edit Member") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(name, { name = it }, label = { Text("Full Name") }, singleLine = true)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("Primary", "Spouse", "Parent", "Child", "Dependent")) { r ->
-                            FilterChip(selected = role == r, onClick = { role = r }, label = { Text(r) })
-                        }
-                    }
-                    OutlinedTextField(inc, { inc = it }, label = { Text("Expected Monthly Income ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(pin, { if (it.length <= 4) pin = it.filter(Char::isDigit) }, label = { Text("Optional 4-digit Member PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
-                }
-            },
             confirmButton = {
                 Button(onClick = {
                     if (name.isNotBlank()) {
@@ -154,7 +143,16 @@ fun FamilyManagementScreen(
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } },
-        )
+        ) {
+            OutlinedTextField(name, { name = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf("Primary", "Spouse", "Parent", "Child", "Dependent")) { r ->
+                    FilterChip(selected = role == r, onClick = { role = r }, label = { Text(r) })
+                }
+            }
+            OutlinedTextField(inc, { inc = it }, label = { Text("Expected Monthly Income ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(pin, { if (it.length <= 4) pin = it.filter(Char::isDigit) }, label = { Text("Optional 4-digit Member PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -170,6 +168,7 @@ fun DebtManagerScreen(
     var extraMonthlyText by remember { mutableStateOf("5000") }
     val extraPaise = Money.parseRupeesToPaise(extraMonthlyText)
     var showAdd by remember { mutableStateOf(false) }
+    var editingLoan by remember { mutableStateOf<LoanRecord?>(null) }
     var scheduleLoan by remember { mutableStateOf<LoanRecord?>(null) }
     var prepayLoanTarget by remember { mutableStateOf<LoanRecord?>(null) }
 
@@ -257,44 +256,184 @@ fun DebtManagerScreen(
 
             item {
                 val lang = state.settings.language
+                val isHi = lang == "hi"
+                val activeLoanCount = remember(state.loans) { state.loans.count { it.remainingPaise > 0L } }
+                val bestMonths = minOf(comparison.snowballMonths, comparison.avalancheMonths)
+                val bestInterest = minOf(comparison.snowballInterestPaise, comparison.avalancheInterestPaise)
+                val extraMonthsSaved = (comparison.baselineMonths - bestMonths).coerceAtLeast(0)
+                val extraInterestSaved = (comparison.baselineInterestPaise - bestInterest).coerceAtLeast(0L)
                 SffCard {
-                    Text(AppStrings.tr("snowball_vs_avalanche", lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (isHi) "जल्दी लोन खत्म करने की योजना" else "Fastest Loan-Closing Planner",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (isHi) "जानें अतिरिक्त मासिक राशि से कितने महीने और कितना ब्याज बचेगा।"
+                        else "See how extra monthly payment cuts your EMI tenure and interest.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (lang == "hi") "अतिरिक्त मासिक भुगतान" else "Extra Monthly Repayment", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(Money.formatINR(extraPaise, hide), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            if (isHi) "अतिरिक्त मासिक भुगतान" else "Extra Monthly Payment",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            Money.formatINR(extraPaise, hide),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                     Slider(
-                        value = (extraPaise / 100L).toFloat().coerceIn(0f, 25000f),
+                        value = (extraPaise / 100L).toFloat().coerceIn(0f, 50000f),
                         onValueChange = { extraMonthlyText = "%.0f".format(it) },
-                        valueRange = 0f..25000f,
+                        valueRange = 0f..50000f,
                         steps = 49,
                         modifier = Modifier.testTag("debt_extra_emi_slider"),
                     )
-                    OutlinedTextField(
-                        value = extraMonthlyText,
-                        onValueChange = { extraMonthlyText = it },
-                        label = { Text(if (lang == "hi") "अतिरिक्त मासिक राशि ₹" else "Extra Monthly Repayment ₹") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column {
-                            Text("Snowball", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${comparison.snowballMonths} mo", fontWeight = FontWeight.Bold)
-                            Text("Int: ${Money.formatINRCompact(comparison.snowballInterestPaise, hide)}", style = MaterialTheme.typography.labelSmall)
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("Avalanche", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${comparison.avalancheMonths} mo", fontWeight = FontWeight.Bold, color = extras.positive)
-                            Text("Int: ${Money.formatINRCompact(comparison.avalancheInterestPaise, hide)}", style = MaterialTheme.typography.labelSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val presets = listOf(0 to "₹0", 2000 to "+₹2,000", 5000 to "+₹5,000", 10000 to "+₹10,000", 25000 to "+₹25,000")
+                        items(presets) { (rupees, lbl) ->
+                            val isSelected = (extraPaise / 100L).toInt() == rupees
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { extraMonthlyText = rupees.toString() },
+                                label = { Text(lbl) },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("debt_extra_chip_$rupees"),
+                            )
                         }
                     }
                     Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = extraMonthlyText,
+                        onValueChange = { extraMonthlyText = it },
+                        label = { Text(if (isHi) "अतिरिक्त मासिक राशि ₹" else "Extra Monthly Payment ₹") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("debt_extra_emi_input"),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    // Live savings vs ₹0 extra payment — always responds visibly to the slider
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (extraPaise > 0L) extras.positive.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = if (extraPaise > 0L) extras.positive else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                if (extraPaise <= 0L) {
+                                    if (isHi) "सिर्फ़ नियमित EMI: ${comparison.baselineMonths} माह • कुल ब्याज ${Money.formatINRCompact(comparison.baselineInterestPaise, hide)}"
+                                    else "Regular EMI only: ${comparison.baselineMonths} mo • Total interest ${Money.formatINRCompact(comparison.baselineInterestPaise, hide)}"
+                                } else {
+                                    if (isHi) "₹0 अतिरिक्त की तुलना में: $extraMonthsSaved माह जल्दी बंद • ${Money.formatINR(extraInterestSaved, hide)} ब्याज बचत"
+                                    else "Vs paying ₹0 extra: closes $extraMonthsSaved mo earlier • saves ${Money.formatINR(extraInterestSaved, hide)} interest"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (extraPaise > 0L) {
+                                Text(
+                                    if (isHi) "नियमित: ${comparison.baselineMonths} माह (${Money.formatINRCompact(comparison.baselineInterestPaise, hide)} ब्याज) → अब: $bestMonths माह (${Money.formatINRCompact(bestInterest, hide)} ब्याज)"
+                                    else "Regular: ${comparison.baselineMonths} mo (${Money.formatINRCompact(comparison.baselineInterestPaise, hide)} int) → With extra: $bestMonths mo (${Money.formatINRCompact(bestInterest, hide)} int)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    if (isHi) "छोटा लोन पहले" else "Smallest Loan First",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    if (isHi) "EMIs जल्दी कम हों" else "Fewer EMIs faster",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (comparison.firstSmallestLoanName.isNotBlank()) {
+                                    Text(
+                                        "1st: ${comparison.firstSmallestLoanName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Text("${comparison.snowballMonths} mo", fontWeight = FontWeight.Bold)
+                                Text("Int: ${Money.formatINRCompact(comparison.snowballInterestPaise, hide)}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    if (isHi) "ज़्यादा ब्याज पहले" else "Highest Interest First",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    if (isHi) "सबसे कम कुल ब्याज" else "Lowest total interest",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (comparison.firstHighestRateLoanName.isNotBlank()) {
+                                    Text(
+                                        "1st: ${comparison.firstHighestRateLoanName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Text("${comparison.avalancheMonths} mo", fontWeight = FontWeight.Bold, color = extras.positive)
+                                Text("Int: ${Money.formatINRCompact(comparison.avalancheInterestPaise, hide)}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val insightLine = when {
+                        activeLoanCount <= 1 -> if (isHi) {
+                            "आपके पास अभी 1 सक्रिय लोन है — दोनों तरीके एक जैसे काम करते हैं।"
+                        } else {
+                            "You have 1 active loan — both plans work the same. Extra monthly payment directly reduces tenure."
+                        }
+                        comparison.samePayoffOrder || comparison.savedInterestPaise < 50_000L -> if (isHi) {
+                            "दोनों तरीकों में लगभग वही क्रम और वही ब्याज है (छोटा लोन पहले = ज़्यादा ब्याज वाला)।"
+                        } else {
+                            "Both plans give nearly the same result because your smallest loan also has the highest interest rate — focus extra money there first."
+                        }
+                        comparison.recommended == "Avalanche" -> if (isHi) {
+                            "सुझाव: ज़्यादा ब्याज वाला लोन पहले बंद करें — ${Money.formatINR(comparison.savedInterestPaise, hide)} अतिरिक्त ब्याज बचत।"
+                        } else {
+                            "Tip: Close the highest-interest loan first to save an extra ${Money.formatINR(comparison.savedInterestPaise, hide)} in interest."
+                        }
+                        else -> if (isHi) {
+                            "सुझाव: छोटा लोन पहले बंद करें — EMIs जल्दी कम होंगी।"
+                        } else {
+                            "Tip: Close the smallest loan first to free up monthly cash flow sooner."
+                        }
+                    }
                     Text(
-                        "Recommended: ${comparison.recommended} — saves ${Money.formatINR(comparison.savedInterestPaise, hide)} interest.",
+                        insightLine,
                         style = MaterialTheme.typography.labelMedium,
                         color = extras.positive,
                     )
@@ -317,8 +456,16 @@ fun DebtManagerScreen(
                             Text(loan.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text("${loan.lender} • ${loan.annualInterestPct}% APR • Due ${loan.dueDayOfMonth}th", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton(onClick = { onDeleteLoan(loan.id) }) {
-                            Icon(Icons.Default.DeleteOutline, "Delete loan", Modifier.size(18.dp))
+                        Row {
+                            IconButton(
+                                onClick = { editingLoan = loan; showAdd = true },
+                                modifier = Modifier.testTag("edit_loan_btn_${loan.id}"),
+                            ) {
+                                Icon(Icons.Default.Edit, "Edit loan", Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { onDeleteLoan(loan.id) }) {
+                                Icon(Icons.Default.DeleteOutline, "Delete loan", Modifier.size(18.dp))
+                            }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
@@ -354,41 +501,62 @@ fun DebtManagerScreen(
     }
 
     if (showAdd) {
-        var name by remember { mutableStateOf("") }
-        var lender by remember { mutableStateOf("") }
-        var bal by remember { mutableStateOf("") }
-        var rate by remember { mutableStateOf("9.0") }
-        var emi by remember { mutableStateOf("") }
-        var months by remember { mutableStateOf("60") }
-        AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Add Loan / EMI") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(name, { name = it }, label = { Text("Loan Name") }, singleLine = true)
-                    OutlinedTextField(lender, { lender = it }, label = { Text("Lender / Bank") }, singleLine = true)
-                    OutlinedTextField(bal, { bal = it }, label = { Text("Remaining Balance ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(rate, { rate = it }, label = { Text("Rate %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f), singleLine = true)
-                        OutlinedTextField(months, { months = it }, label = { Text("Months") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
-                    }
-                    OutlinedTextField(emi, { emi = it }, label = { Text("Monthly EMI ₹ (auto if blank)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                }
-            },
+        val editing = editingLoan
+        var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
+        var lender by remember(editing?.id) { mutableStateOf(editing?.lender.orEmpty()) }
+        var bal by remember(editing?.id) { mutableStateOf(editing?.remainingPaise?.takeIf { it > 0L }?.let { "%.0f".format(Money.fromPaise(it)) }.orEmpty()) }
+        var rate by remember(editing?.id) { mutableStateOf(editing?.annualInterestPct?.toString() ?: "9.0") }
+        var emi by remember(editing?.id) { mutableStateOf(editing?.emiPaise?.takeIf { it > 0L }?.let { "%.0f".format(Money.fromPaise(it)) }.orEmpty()) }
+        var months by remember(editing?.id) { mutableStateOf((editing?.tenureMonthsRemaining ?: 60).toString()) }
+        var dueDay by remember(editing?.id) { mutableStateOf((editing?.dueDayOfMonth ?: 5).toString()) }
+        SffFormDialog(
+            onDismissRequest = { showAdd = false; editingLoan = null },
+            title = { Text(if (editing == null) "Add Loan / EMI" else "Edit Loan / EMI") },
             confirmButton = {
-                Button(onClick = {
-                    val p = Money.parseRupeesToPaise(bal)
-                    val r = rate.toDoubleOrNull() ?: 9.0
-                    val m = months.toIntOrNull()?.coerceAtLeast(1) ?: 60
-                    val emiP = Money.parseRupeesToPaise(emi).takeIf { it > 0L } ?: Calculators.calculateEmi(p, r, m).monthlyEmiPaise
-                    if (name.isNotBlank() && p > 0L) {
-                        onSaveLoan(LoanRecord("l_${UUID.randomUUID().toString().take(8)}", name.trim(), lender.trim().ifBlank { "Bank" }, state.members.firstOrNull()?.id.orEmpty(), p, p, r, emiP, 5, m))
-                        showAdd = false
-                    }
-                }) { Text("Save") }
+                Button(
+                    onClick = {
+                        val p = Money.parseRupeesToPaise(bal)
+                        val r = rate.toDoubleOrNull() ?: 9.0
+                        val m = months.toIntOrNull()?.coerceAtLeast(1) ?: 60
+                        val d = (dueDay.toIntOrNull() ?: editing?.dueDayOfMonth ?: 5).coerceIn(1, 28)
+                        val emiP = Money.parseRupeesToPaise(emi).takeIf { it > 0L } ?: Calculators.calculateEmi(p, r, m).monthlyEmiPaise
+                        if (name.isNotBlank() && p >= 0L && (editing != null || p > 0L)) {
+                            onSaveLoan(
+                                LoanRecord(
+                                    id = editing?.id ?: "l_${UUID.randomUUID().toString().take(8)}",
+                                    name = name.trim(),
+                                    lender = lender.trim().ifBlank { "Bank" },
+                                    memberId = editing?.memberId ?: state.members.firstOrNull()?.id.orEmpty(),
+                                    principalPaise = editing?.principalPaise?.takeIf { it >= p } ?: p,
+                                    remainingPaise = p,
+                                    annualInterestPct = r,
+                                    emiPaise = emiP,
+                                    dueDayOfMonth = d,
+                                    tenureMonthsRemaining = m,
+                                    updatedAt = System.currentTimeMillis(),
+                                )
+                            )
+                            showAdd = false
+                            editingLoan = null
+                        }
+                    },
+                    modifier = Modifier.testTag("save_loan_btn"),
+                ) { Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } },
-        )
+            dismissButton = { TextButton(onClick = { showAdd = false; editingLoan = null }) { Text("Cancel") } },
+        ) {
+            OutlinedTextField(name, { name = it }, label = { Text("Loan Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(lender, { lender = it }, label = { Text("Lender / Bank") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(bal, { bal = it }, label = { Text("Remaining Balance ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(rate, { rate = it }, label = { Text("Rate %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(months, { months = it }, label = { Text("Months") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(emi, { emi = it }, label = { Text("Monthly EMI ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1.4f), singleLine = true)
+                OutlinedTextField(dueDay, { dueDay = it.filter(Char::isDigit).take(2) }, label = { Text("Due Day") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.8f), singleLine = true)
+            }
+        }
     }
 
     scheduleLoan?.let { loan ->
@@ -418,54 +586,9 @@ fun DebtManagerScreen(
         val impact = remember(loan, prepayPaise) {
             Calculators.calculateLumpSumPrepaymentImpact(loan, prepayPaise)
         }
-        AlertDialog(
+        SffFormDialog(
             onDismissRequest = { prepayLoanTarget = null },
             title = { Text("Prepay ${loan.name}") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Current Balance: ${Money.formatINR(loan.remainingPaise, hide)} • ${loan.tenureMonthsRemaining} EMIs left",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it },
-                        label = { Text("Lump-Sum Prepayment ₹") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("prepay_amount_input"),
-                    )
-                    if (prepayPaise > 0L) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = extras.positive.copy(alpha = 0.12f),
-                            contentColor = extras.positive,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    if (impact.newBalancePaise == 0L) "Loan will be FULLY PAID OFF!"
-                                    else "New Balance: ${Money.formatINR(impact.newBalancePaise, hide)}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = extras.positive,
-                                )
-                                Text(
-                                    "Saves ${impact.monthsSaved} months & ${Money.formatINR(impact.interestSavedPaise, hide)} interest",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = extras.positive,
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        "Automatically logs an Extra Loan Repayment entry in your Ledger.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
             confirmButton = {
                 Button(
                     enabled = prepayPaise > 0L,
@@ -481,6 +604,58 @@ fun DebtManagerScreen(
             dismissButton = {
                 TextButton(onClick = { prepayLoanTarget = null }) { Text("Cancel") }
             },
-        )
+        ) {
+            Text(
+                "Current Balance: ${Money.formatINR(loan.remainingPaise, hide)} • ${loan.tenureMonthsRemaining} EMIs left",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { amountText = it },
+                label = { Text("Lump-Sum Prepayment ₹") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("prepay_amount_input"),
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf(5000 to "+₹5k", 10000 to "+₹10k", 25000 to "+₹25k", 50000 to "+₹50k")) { (amt, lbl) ->
+                    FilterChip(
+                        selected = (prepayPaise / 100L).toInt() == amt,
+                        onClick = { amountText = amt.toString() },
+                        label = { Text(lbl) },
+                        shape = CircleShape,
+                    )
+                }
+            }
+            if (prepayPaise > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = extras.positive.copy(alpha = 0.12f),
+                    contentColor = extras.positive,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            if (impact.newBalancePaise == 0L) "Loan will be FULLY PAID OFF!"
+                            else "New Balance: ${Money.formatINR(impact.newBalancePaise, hide)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = extras.positive,
+                        )
+                        Text(
+                            "Saves ${impact.monthsSaved} months & ${Money.formatINR(impact.interestSavedPaise, hide)} interest",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extras.positive,
+                        )
+                    }
+                }
+            }
+            Text(
+                "Automatically logs an Extra Loan Repayment entry in your Ledger.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

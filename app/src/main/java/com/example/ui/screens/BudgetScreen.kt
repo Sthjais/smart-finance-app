@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -18,6 +20,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -25,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.*
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
+import com.example.ui.components.SffFormDialog
 import com.example.ui.theme.LocalSffTokens
 
 @Composable
@@ -71,7 +76,11 @@ fun BudgetScreen(
         )
     }
 
-    val baseIncome = maxOf(state.settings.planningIncomeOverridePaise, cashFlow.incomePaise, expectedInc)
+    val autoBaseIncome = maxOf(cashFlow.incomePaise, expectedInc)
+    val hasOverride = state.settings.planningIncomeOverridePaise > 0L
+    val baseIncome = if (hasOverride) state.settings.planningIncomeOverridePaise else autoBaseIncome
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val allFilteredStrategies = remember(groupFilter) {
         if (groupFilter == "All") StrategyEngine.ALL_STRATEGIES
         else StrategyEngine.ALL_STRATEGIES.filter { it.group == groupFilter }
@@ -93,26 +102,57 @@ fun BudgetScreen(
     ) {
         item {
             SffCard {
-                Text(AppStrings.tr("planning_budget", lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(AppStrings.tr("planning_budget", lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (hasOverride) {
+                        TextButton(
+                            onClick = {
+                                incomeInput = ""
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                onSavePlanningIncome(0L)
+                            },
+                            modifier = Modifier.testTag("reset_planning_income_btn"),
+                        ) {
+                            Text(if (lang == "hi") "रीसेट" else "Reset")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "Active base: ${Money.formatINR(baseIncome, hide)} / month",
+                    if (hasOverride) {
+                        if (lang == "hi") "सक्रिय ओवरराइड: ${Money.formatINR(baseIncome, hide)} / माह"
+                        else "Override active: ${Money.formatINR(baseIncome, hide)} / month"
+                    } else {
+                        if (lang == "hi") "सक्रिय आधार (ऑटो): ${Money.formatINR(baseIncome, hide)} / माह"
+                        else "Active base (auto): ${Money.formatINR(baseIncome, hide)} / month"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (hasOverride) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (hasOverride) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = incomeInput,
                         onValueChange = { incomeInput = it },
-                        label = { Text("Override Salary ₹") },
+                        label = { Text(if (lang == "hi") "मासिक वेतन ओवरराइड ₹" else "Override Salary ₹") },
                         placeholder = { Text("e.g. 150000") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("planning_income_input"),
                     )
                     Button(
-                        onClick = { onSavePlanningIncome(Money.parseRupeesToPaise(incomeInput)) },
+                        onClick = {
+                            val parsed = Money.parseRupeesToPaise(incomeInput.replace(",", "").trim())
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onSavePlanningIncome(parsed)
+                        },
                         modifier = Modifier.height(52.dp).testTag("save_planning_income_btn"),
                     ) {
                         Text(AppStrings.tr("save", lang))
@@ -448,62 +488,9 @@ fun BudgetScreen(
             mutableStateOf(if (initialLimitPaise > 0L) "%.0f".format(Money.fromPaise(initialLimitPaise)) else "")
         }
         var rolloverEnabled by remember(initialCat) { mutableStateOf(initialCat in rolloverCategories) }
-        AlertDialog(
+        SffFormDialog(
             onDismissRequest = { editingEnvelope = null },
             title = { Text("Set Category Monthly Cap") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val pickerCats = remember(state.customCategories) {
-                        (EXPENSE_CATEGORIES + state.customCategories.filter { it.type == TxType.EXPENSE.key }.map { it.name }).distinct()
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(pickerCats) { cat ->
-                            FilterChip(
-                                selected = selectedCat == cat,
-                                onClick = {
-                                    selectedCat = cat
-                                    val existing = state.categoryBudgets.firstOrNull { it.category == cat }?.monthlyLimitPaise ?: 0L
-                                    if (existing > 0L) limitText = "%.0f".format(Money.fromPaise(existing))
-                                    rolloverEnabled = cat in rolloverCategories
-                                },
-                                label = { Text(AppStrings.categoryLabel(cat, lang)) },
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = limitText,
-                        onValueChange = { limitText = it },
-                        label = { Text("Monthly Limit ₹") },
-                        placeholder = { Text("e.g. 12000 (0 to remove)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("envelope_limit_input"),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (lang == "hi") "बची राशि अगले महीने जोड़ें" else "Roll over unused amount",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                if (lang == "hi") "चालू माह का बचा बजट अगले माह जुड़ेगा" else "Carries unspent surplus into next month",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = rolloverEnabled,
-                            onCheckedChange = { rolloverEnabled = it },
-                            modifier = Modifier.testTag("envelope_rollover_switch"),
-                        )
-                    }
-                }
-            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -530,6 +517,56 @@ fun BudgetScreen(
                     TextButton(onClick = { editingEnvelope = null }) { Text("Cancel") }
                 }
             },
-        )
+        ) {
+            val pickerCats = remember(state.customCategories) {
+                (EXPENSE_CATEGORIES + state.customCategories.filter { it.type == TxType.EXPENSE.key }.map { it.name }).distinct()
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(pickerCats) { cat ->
+                    FilterChip(
+                        selected = selectedCat == cat,
+                        onClick = {
+                            selectedCat = cat
+                            val existing = state.categoryBudgets.firstOrNull { it.category == cat }?.monthlyLimitPaise ?: 0L
+                            if (existing > 0L) limitText = "%.0f".format(Money.fromPaise(existing))
+                            rolloverEnabled = cat in rolloverCategories
+                        },
+                        label = { Text(AppStrings.categoryLabel(cat, lang)) },
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = limitText,
+                onValueChange = { limitText = it },
+                label = { Text("Monthly Limit ₹") },
+                placeholder = { Text("e.g. 12000 (0 to remove)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("envelope_limit_input"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (lang == "hi") "बची राशि अगले महीने जोड़ें" else "Roll over unused amount",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        if (lang == "hi") "चालू माह का बचा बजट अगले माह जुड़ेगा" else "Carries unspent surplus into next month",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = rolloverEnabled,
+                    onCheckedChange = { rolloverEnabled = it },
+                    modifier = Modifier.testTag("envelope_rollover_switch"),
+                )
+            }
+        }
     }
 }

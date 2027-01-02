@@ -87,34 +87,177 @@ object StatementParser {
     }
 
     fun parseCsv(csvText: String, existing: List<TxRecord>): List<ParsedImportRow> {
-        val existingFps = existing.map { "${it.date}|${it.type}|${it.amountPaise}" }.toSet()
-        val lines = csvText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        if (lines.size < 2) return emptyList()
-        val rows = mutableListOf<ParsedImportRow>()
-        for (i in 1 until lines.size) {
-            val cols = splitCsvLine(lines[i])
-            if (cols.size < 3) continue
-            val date = extractDate(cols[0])
-            val desc = cols.getOrNull(1)?.trim().orEmpty().ifBlank { "Bank Entry" }
-            val col2 = cols.getOrNull(2).orEmpty()
-            val col3 = cols.getOrNull(3).orEmpty()
-            val col4 = cols.getOrNull(4).orEmpty()
+        val preview = inspectCsv(csvText) ?: return emptyList()
+        return parseCsvWithMapping(csvText, preview.suggestedMapping, existing)
+    }
 
-            val debitPaise = Money.parseRupeesToPaise(col2)
-            val creditPaise = Money.parseRupeesToPaise(col3)
-            val (type, amountPaise) = when {
-                col2.isNotBlank() && debitPaise > 0L && (col3.isBlank() || creditPaise == 0L) -> {
-                    val lower = desc.lowercase()
-                    val t = if (lower.contains("emi")) TxType.DEBT_PAYMENT.key else if (lower.contains("sip") || lower.contains("ppf")) TxType.SAVING.key else TxType.EXPENSE.key
-                    t to debitPaise
-                }
-                creditPaise > 0L -> TxType.INCOME.key to creditPaise
-                col4.isNotBlank() && debitPaise > 0L -> TxType.EXPENSE.key to debitPaise
-                else -> continue
+    enum class CsvDateFormat(val label: String) {
+        AUTO("Auto"),
+        DMY("DD/MM/YYYY"),
+        MDY("MM/DD/YYYY"),
+        YMD("YYYY-MM-DD"),
+    }
+
+    data class CsvColumnMapping(
+        val headerRowIndex: Int = 0,
+        val dateCol: Int = 0,
+        val descCol: Int = 1,
+        val useSingleAmountColumn: Boolean = false,
+        val debitCol: Int = 2,
+        val creditCol: Int = 3,
+        val amountCol: Int = 2,
+        val drCrCol: Int = -1,
+        val dateFormat: CsvDateFormat = CsvDateFormat.AUTO,
+    )
+
+    data class CsvPreviewData(
+        val headers: List<String>,
+        val sampleRows: List<List<String>>,
+        val headerRowIndex: Int,
+        val totalDataRows: Int,
+        val suggestedMapping: CsvColumnMapping,
+    )
+
+    /**
+     * Scans the first ~15 lines of an Indian bank statement CSV to skip preamble/account metadata
+     * rows and auto-detect column headers for Date, Description, Debit, Credit, or single Amount + Dr/Cr.
+     */
+    fun inspectCsv(csvText: String): CsvPreviewData? {
+        val rawLines = csvText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (rawLines.size < 2) return null
+
+        val headerKeywords = listOf(
+            "date", "txn", "narration", "description", "particular", "remarks",
+            "debit", "withdrawal", "credit", "deposit", "amount", "dr/cr", "type", "balance",
+        )
+        var bestIdx = 0
+        var bestScore = -1
+        val scanLimit = minOf(15, rawLines.size - 1)
+        for (i in 0 until scanLimit) {
+            val cols = splitCsvLine(rawLines[i])
+            if (cols.size < 3) continue
+            val score = cols.sumOf { cell ->
+                val l = cell.lowercase()
+                if (headerKeywords.any { l.contains(it) }) 2 else 0
+            } + if (cols.size >= 4) 1 else 0
+            if (score > bestScore) {
+                bestScore = score
+                bestIdx = i
             }
-            val lower = desc.lowercase()
-            val payment = guessPaymentMethod(lower)
-            val category = guessCategory(lower, desc, type)
+        }
+
+        val parsedHeaderCols = splitCsvLine(rawLines[bestIdx]).mapIndexed { idx, c ->
+            c.trim().ifBlank { "Column ${idx + 1}" }
+        }
+        val dataLines = rawLines.drop(bestIdx + 1)
+            .map { splitCsvLine(it) }
+            .filter { it.size >= 2 && it.any { cell -> cell.isNotBlank() } }
+        if (dataLines.isEmpty()) return null
+
+        val headersLower = parsedHeaderCols.map { it.lowercase() }
+        val dateCol = headersLower.indexOfFirst { it.contains("value date") || it.contains("txn date") || it.contains("transaction date") || it.contains("date") }
+            .takeIf { it >= 0 } ?: 0
+        val descCol = headersLower.indexOfFirst {
+            it.contains("narration") || it.contains("description") || it.contains("particular") || it.contains("remark") || it.contains("detail")
+        }.takeIf { it >= 0 } ?: (if (dateCol == 0) 1 else 0).coerceAtMost(parsedHeaderCols.lastIndex)
+
+        val debitCol = headersLower.indexOfFirst {
+            it.contains("debit") || it.contains("withdrawal") || it.contains("withdraw") || it == "dr"
+        }
+        val creditCol = headersLower.indexOfFirst {
+            it.contains("credit") || it.contains("deposit") || it == "cr"
+        }
+        val amountCol = headersLower.indexOfFirst {
+            it.contains("amount") || it.contains("txn amt") || it == "amt"
+        }
+        val drCrCol = headersLower.indexOfFirst {
+            it.contains("dr/cr") || it.contains("cr/dr") || it == "type" || it.contains("d/c") || it.contains("debit/credit")
+        }
+
+        val useSingleAmount = debitCol < 0 && creditCol < 0 && amountCol >= 0
+        val mapping = CsvColumnMapping(
+            headerRowIndex = bestIdx,
+            dateCol = dateCol.coerceIn(0, parsedHeaderCols.lastIndex),
+            descCol = descCol.coerceIn(0, parsedHeaderCols.lastIndex),
+            useSingleAmountColumn = useSingleAmount,
+            debitCol = (if (debitCol >= 0) debitCol else 2).coerceIn(0, parsedHeaderCols.lastIndex),
+            creditCol = (if (creditCol >= 0) creditCol else 3).coerceIn(0, parsedHeaderCols.lastIndex),
+            amountCol = (if (amountCol >= 0) amountCol else 2).coerceIn(0, parsedHeaderCols.lastIndex),
+            drCrCol = if (drCrCol >= 0) drCrCol.coerceIn(0, parsedHeaderCols.lastIndex) else -1,
+            dateFormat = CsvDateFormat.AUTO,
+        )
+
+        return CsvPreviewData(
+            headers = parsedHeaderCols,
+            sampleRows = dataLines.take(4),
+            headerRowIndex = bestIdx,
+            totalDataRows = dataLines.size,
+            suggestedMapping = mapping,
+        )
+    }
+
+    fun parseCsvWithMapping(
+        csvText: String,
+        mapping: CsvColumnMapping,
+        existing: List<TxRecord>,
+    ): List<ParsedImportRow> {
+        val existingFps = existing.map { "${it.date}|${it.type}|${it.amountPaise}" }.toSet()
+        val rawLines = csvText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (mapping.headerRowIndex + 1 >= rawLines.size) return emptyList()
+
+        val rows = mutableListOf<ParsedImportRow>()
+        for (i in (mapping.headerRowIndex + 1) until rawLines.size) {
+            val cols = splitCsvLine(rawLines[i])
+            if (cols.size < 2) continue
+
+            val rawDate = cols.getOrNull(mapping.dateCol)?.trim().orEmpty()
+            val desc = cols.getOrNull(mapping.descCol)?.trim().orEmpty().ifBlank { "Bank Entry" }
+            if (rawDate.isBlank()) continue
+            val lowerDesc = desc.lowercase()
+            if (lowerDesc.contains("opening balance") || lowerDesc.contains("closing balance") || lowerDesc.contains("brought forward")) {
+                continue
+            }
+
+            val date = extractDateWithFormat(rawDate, mapping.dateFormat) ?: continue
+
+            val (type, amountPaise) = if (mapping.useSingleAmountColumn) {
+                val rawAmt = cols.getOrNull(mapping.amountCol)?.trim().orEmpty()
+                if (rawAmt.isBlank()) continue
+                val cleanAmt = rawAmt.replace(Regex("(?i)\\b(cr|dr)\\b"), "").replace("₹", "").trim()
+                val isNegative = cleanAmt.startsWith("-") || cleanAmt.startsWith("(")
+                val absPaise = Money.parseRupeesToPaise(cleanAmt.trim('-', '(', ')', ' '))
+                if (absPaise <= 0L) continue
+                val rawTypeCell = if (mapping.drCrCol >= 0) cols.getOrNull(mapping.drCrCol)?.trim().orEmpty().lowercase() else ""
+                val isCredit = rawTypeCell.contains("cr") || rawTypeCell.contains("credit") || rawTypeCell.contains("deposit") ||
+                    (rawTypeCell.isBlank() && rawAmt.lowercase().endsWith("cr")) ||
+                    (rawTypeCell.isBlank() && !isNegative && (lowerDesc.contains("salary") || lowerDesc.contains("refund") || lowerDesc.contains("interest") || lowerDesc.contains("dividend")))
+                val t = when {
+                    isCredit -> TxType.INCOME.key
+                    lowerDesc.contains("emi") -> TxType.DEBT_PAYMENT.key
+                    lowerDesc.contains("sip") || lowerDesc.contains("ppf") -> TxType.SAVING.key
+                    else -> TxType.EXPENSE.key
+                }
+                t to absPaise
+            } else {
+                val rawDebit = cols.getOrNull(mapping.debitCol)?.trim().orEmpty()
+                val rawCredit = cols.getOrNull(mapping.creditCol)?.trim().orEmpty()
+                val debitPaise = Money.parseRupeesToPaise(rawDebit.replace("₹", "").replace(Regex("(?i)\\bdr\\b"), "").trim())
+                val creditPaise = Money.parseRupeesToPaise(rawCredit.replace("₹", "").replace(Regex("(?i)\\bcr\\b"), "").trim())
+                when {
+                    debitPaise > 0L && creditPaise == 0L -> {
+                        val t = if (lowerDesc.contains("emi")) TxType.DEBT_PAYMENT.key
+                        else if (lowerDesc.contains("sip") || lowerDesc.contains("ppf")) TxType.SAVING.key
+                        else TxType.EXPENSE.key
+                        t to debitPaise
+                    }
+                    creditPaise > 0L -> TxType.INCOME.key to creditPaise
+                    debitPaise > 0L -> TxType.EXPENSE.key to debitPaise
+                    else -> continue
+                }
+            }
+
+            val payment = guessPaymentMethod(lowerDesc)
+            val category = guessCategory(lowerDesc, desc, type)
             val fp = "$date|$type|$amountPaise"
             rows.add(
                 ParsedImportRow(
@@ -132,18 +275,43 @@ object StatementParser {
         return rows
     }
 
-    private fun extractDate(text: String): String {
-        dateIsoRegex.find(text)?.let { return it.groupValues[1] }
-        dateDmyRegex.find(text)?.let { m ->
-            val dd = m.groupValues[1].toIntOrNull() ?: 1
-            val mm = m.groupValues[2].toIntOrNull() ?: 1
-            val yyRaw = m.groupValues[3]
+    private fun extractDateWithFormat(text: String, format: CsvDateFormat): String? {
+        val trimmed = text.trim()
+        dateIsoRegex.find(trimmed)?.let { return it.groupValues[1] }
+
+        // Support "12 Dec 2026" or "12-Dec-26"
+        val monthNameMatch = Regex("""(?i)\b(\d{1,2})[\s/-]+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s/-]+(\d{2,4})\b""").find(trimmed)
+        if (monthNameMatch != null) {
+            val dd = monthNameMatch.groupValues[1].toIntOrNull() ?: 1
+            val monMap = mapOf(
+                "jan" to 1, "feb" to 2, "mar" to 3, "apr" to 4, "may" to 5, "jun" to 6,
+                "jul" to 7, "aug" to 8, "sep" to 9, "oct" to 10, "nov" to 11, "dec" to 12,
+            )
+            val mm = monMap[monthNameMatch.groupValues[2].lowercase().take(3)] ?: 1
+            val yyRaw = monthNameMatch.groupValues[3]
             val yyyy = if (yyRaw.length == 2) 2000 + (yyRaw.toIntOrNull() ?: 26) else (yyRaw.toIntOrNull() ?: 2026)
-            return runCatching { LocalDate.of(yyyy, mm.coerceIn(1, 12), dd.coerceIn(1, 28)).format(DateTimeFormatter.ISO_LOCAL_DATE) }
-                .getOrDefault(LocalDate.now().toString())
+            return runCatching { LocalDate.of(yyyy, mm, dd).format(DateTimeFormatter.ISO_LOCAL_DATE) }.getOrNull()
         }
-        return LocalDate.now().toString()
+
+        val slashMatch = Regex("""\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b""").find(trimmed)
+        if (slashMatch != null) {
+            val p1 = slashMatch.groupValues[1].toIntOrNull() ?: return null
+            val p2 = slashMatch.groupValues[2].toIntOrNull() ?: return null
+            val yyRaw = slashMatch.groupValues[3]
+            val yyyy = if (yyRaw.length == 2) 2000 + (yyRaw.toIntOrNull() ?: 26) else (yyRaw.toIntOrNull() ?: 2026)
+            val (dd, mm) = when (format) {
+                CsvDateFormat.MDY -> p2 to p1
+                CsvDateFormat.DMY -> p1 to p2
+                CsvDateFormat.YMD -> p2 to p1
+                CsvDateFormat.AUTO -> if (p1 <= 12 && p2 > 12) p2 to p1 else p1 to p2
+            }
+            return runCatching { LocalDate.of(yyyy, mm, dd).format(DateTimeFormatter.ISO_LOCAL_DATE) }.getOrNull()
+        }
+        return null
     }
+
+    private fun extractDate(text: String): String =
+        extractDateWithFormat(text, CsvDateFormat.AUTO) ?: LocalDate.now().toString()
 
     private fun extractMerchant(line: String): String {
         val m = merchantRegex.find(line)

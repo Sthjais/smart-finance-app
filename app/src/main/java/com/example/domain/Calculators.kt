@@ -40,6 +40,11 @@ data class StrategyComparison(
     val avalancheInterestPaise: Long,
     val recommended: String,
     val savedInterestPaise: Long,
+    val baselineMonths: Int = 0,
+    val baselineInterestPaise: Long = 0L,
+    val firstSmallestLoanName: String = "",
+    val firstHighestRateLoanName: String = "",
+    val samePayoffOrder: Boolean = false,
 )
 
 /**
@@ -273,9 +278,14 @@ object Calculators {
     }
 
     fun compareSnowballVsAvalanche(loans: List<LoanRecord>, extraMonthlyPaise: Long): StrategyComparison {
-        if (loans.isEmpty()) return StrategyComparison(0, 0L, 0, 0L, "Avalanche", 0L)
-        val sb = simulatePayoff(loans.sortedBy { it.remainingPaise }, extraMonthlyPaise)
-        val av = simulatePayoff(loans.sortedByDescending { it.annualInterestPct }, extraMonthlyPaise)
+        val activeLoans = loans.filter { it.remainingPaise > 0L }
+        if (activeLoans.isEmpty()) return StrategyComparison(0, 0L, 0, 0L, "Avalanche", 0L)
+        val smallestOrder = activeLoans.sortedBy { it.remainingPaise }
+        val highestRateOrder = activeLoans.sortedByDescending { it.annualInterestPct }
+        val sameOrder = smallestOrder.map { it.id } == highestRateOrder.map { it.id }
+        val base = simulatePayoff(highestRateOrder, 0L)
+        val sb = simulatePayoff(smallestOrder, extraMonthlyPaise)
+        val av = simulatePayoff(highestRateOrder, extraMonthlyPaise)
         val recommended = if (av.second <= sb.second) "Avalanche" else "Snowball"
         return StrategyComparison(
             snowballMonths = sb.first,
@@ -284,6 +294,11 @@ object Calculators {
             avalancheInterestPaise = av.second,
             recommended = recommended,
             savedInterestPaise = kotlin.math.abs(sb.second - av.second),
+            baselineMonths = base.first,
+            baselineInterestPaise = base.second,
+            firstSmallestLoanName = smallestOrder.firstOrNull()?.name.orEmpty(),
+            firstHighestRateLoanName = highestRateOrder.firstOrNull()?.name.orEmpty(),
+            samePayoffOrder = sameOrder,
         )
     }
 

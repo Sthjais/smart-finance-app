@@ -283,26 +283,45 @@ class MainActivity : FragmentActivity() {
                 intent.action = null
                 scanReceiptTrigger.intValue += 1
             }
-            Intent.ACTION_SEND -> {
-                val mime = intent.type.orEmpty()
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                val rawMime = intent.type.orEmpty().lowercase()
+                val streamUri: Uri? = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                    val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                    }
+                    list?.firstOrNull()
+                } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    }
+                } ?: intent.clipData?.let { clip ->
+                    if (clip.itemCount > 0) clip.getItemAt(0).uri else null
+                }
+
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                    ?: intent.clipData?.let { clip ->
+                        if (clip.itemCount > 0) clip.getItemAt(0).text?.toString()?.trim() else null
+                    }
+
+                val resolvedMime = when {
+                    rawMime.isNotBlank() && rawMime != "*/*" && rawMime != "application/octet-stream" -> rawMime
+                    streamUri != null -> contentResolver.getType(streamUri)?.lowercase().orEmpty()
+                    else -> ""
+                }
+
                 when {
-                    mime.startsWith("text/") -> {
-                        val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-                        if (!shared.isNullOrBlank()) {
-                            sharedTextState.value = shared
-                        }
+                    streamUri != null && (resolvedMime.startsWith("image/") || rawMime == "application/octet-stream" || rawMime == "*/*" || resolvedMime.isBlank()) -> {
+                        sharedImageUriState.value = streamUri
                         intent.action = null
                     }
-                    mime.startsWith("image/") -> {
-                        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                        }
-                        if (uri != null) {
-                            sharedImageUriState.value = uri
-                        }
+                    !sharedText.isNullOrBlank() -> {
+                        sharedTextState.value = sharedText
                         intent.action = null
                     }
                 }
@@ -685,7 +704,9 @@ private fun SmartFamilyFinanceShell(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding(),
             ) {
                 if (useRail) {
                     NavigationRail(
@@ -753,7 +774,9 @@ private fun SmartFamilyFinanceShell(
                                 },
                                 onConfirmRecurring = viewModel::confirmRecurringEntry,
                                 onSkipRecurring = viewModel::skipRecurringForMonth,
-                                onMarkBillPaid = viewModel::markBillPaid,
+                                onMarkBillPaid = { bill, amt, paidDate, logLedger ->
+                                    viewModel.markBillPaid(bill, amt, paidDate, logLedger)
+                                },
                                 onOpenSettings = { viewModel.openMoreScreen(MoreScreen.SETTINGS) },
                             )
                             MainTab.TRANSACTIONS -> TransactionsScreen(
@@ -812,7 +835,19 @@ private fun SmartFamilyFinanceShell(
                                 state = state,
                                 activeMonth = activeMonth,
                                 onSelectStrategy = { id -> viewModel.updateSettings { it.copy(activeStrategyId = id) } },
-                                onSavePlanningIncome = { p -> viewModel.updateSettings { it.copy(planningIncomeOverridePaise = p) } },
+                                onSavePlanningIncome = { p ->
+                                    viewModel.updateSettings { it.copy(planningIncomeOverridePaise = p) }
+                                    scope.launch {
+                                        val msg = if (p > 0L) {
+                                            if (lang == "hi") "बजट आधार वेतन सेव हुआ: ${com.example.domain.Money.formatINR(p, state.settings.hideAmounts)}"
+                                            else "Override salary saved: ${com.example.domain.Money.formatINR(p, state.settings.hideAmounts)}/mo"
+                                        } else {
+                                            if (lang == "hi") "ओवरराइड हटाया गया — ऑटो वेतन उपयोग में"
+                                            else "Salary override cleared — using auto income"
+                                        }
+                                        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                                    }
+                                },
                                 onSaveCategoryBudget = viewModel::saveCategoryBudget,
                             )
                             MainTab.SAVINGS -> SavingsScreen(
@@ -867,8 +902,19 @@ private fun SmartFamilyFinanceShell(
                                     state = state,
                                     onSaveBill = viewModel::saveBillDeadline,
                                     onMarkPaid = { bill, amt, paidDate, logLedger ->
-                                        viewModel.markBillPaid(bill, amt, paidDate, logLedger)
+                                        viewModel.markBillPaid(bill, amt, paidDate, logLedger, showBanner = false)
+                                        scope.launch {
+                                            val res = snackbarHostState.showSnackbar(
+                                                message = if (lang == "hi") "${bill.title} भुगतान दर्ज हुआ" else "Marked ${bill.title} paid",
+                                                actionLabel = if (lang == "hi") "पूर्ववत करें" else "Undo",
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                            if (res == SnackbarResult.ActionPerformed) {
+                                                viewModel.undoLastMarkBillPaid()
+                                            }
+                                        }
                                     },
+                                    onMarkUnpaid = viewModel::markBillUnpaid,
                                     onDeleteBill = viewModel::deleteBillDeadline,
                                     onAddSubscriptionBill = viewModel::addSubscriptionToBillCalendar,
                                 )

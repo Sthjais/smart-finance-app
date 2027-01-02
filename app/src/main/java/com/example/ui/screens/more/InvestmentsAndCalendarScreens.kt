@@ -26,6 +26,7 @@ import com.example.ui.components.EmptyHint
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
 import com.example.ui.components.SffDatePickerField
+import com.example.ui.components.SffFormDialog
 import com.example.ui.theme.LocalSffTokens
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -41,6 +42,7 @@ fun InvestmentsScreen(
     val extras = LocalSffTokens.current
     val membersById = remember(state.members) { state.members.associateBy { it.id } }
     var showAdd by remember { mutableStateOf(false) }
+    var editingInvestment by remember { mutableStateOf<InvestmentRecord?>(null) }
 
     val totalInv = state.investments.sumOf { it.investedPaise }
     val totalCur = state.investments.sumOf { it.currentValuePaise }
@@ -98,8 +100,16 @@ fun InvestmentsScreen(
                                 color = if (pnl >= 0) extras.positive else extras.alert,
                             )
                         }
-                        IconButton(onClick = { onDeleteInvestment(inv.id) }) {
-                            Icon(Icons.Default.DeleteOutline, "Delete", Modifier.size(18.dp))
+                        Row {
+                            IconButton(
+                                onClick = { editingInvestment = inv; showAdd = true },
+                                modifier = Modifier.testTag("edit_investment_btn_${inv.id}"),
+                            ) {
+                                Icon(Icons.Default.Edit, "Edit investment", Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { onDeleteInvestment(inv.id) }) {
+                                Icon(Icons.Default.DeleteOutline, "Delete", Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -109,108 +119,101 @@ fun InvestmentsScreen(
     }
 
     if (showAdd) {
+        val editing = editingInvestment
         val scope = rememberCoroutineScope()
-        var name by remember { mutableStateOf("") }
-        var assetType by remember { mutableStateOf("Mutual Fund") }
-        var invested by remember { mutableStateOf("") }
-        var currentVal by remember { mutableStateOf("") }
-        var units by remember { mutableStateOf("") }
-        var symbol by remember { mutableStateOf("") }
-        var taxSec by remember { mutableStateOf("") }
+        var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
+        var assetType by remember(editing?.id) { mutableStateOf(editing?.assetType ?: "Mutual Fund") }
+        var invested by remember(editing?.id) { mutableStateOf(editing?.investedPaise?.takeIf { it > 0L }?.let { "%.0f".format(Money.fromPaise(it)) }.orEmpty()) }
+        var currentVal by remember(editing?.id) { mutableStateOf(editing?.currentValuePaise?.takeIf { it > 0L }?.let { "%.0f".format(Money.fromPaise(it)) }.orEmpty()) }
+        var units by remember(editing?.id) { mutableStateOf(editing?.units?.takeIf { it > 0.0 }?.toString().orEmpty()) }
+        var symbol by remember(editing?.id) { mutableStateOf(editing?.symbol.orEmpty()) }
+        var taxSec by remember(editing?.id) { mutableStateOf(editing?.taxSection.orEmpty()) }
         var mfQuery by remember { mutableStateOf("") }
         var mfResults by remember { mutableStateOf<List<MfSearchHit>>(emptyList()) }
-        var memberId by remember { mutableStateOf(state.members.firstOrNull()?.id.orEmpty()) }
+        var memberId by remember(editing?.id) { mutableStateOf(editing?.memberId?.takeIf { it.isNotBlank() } ?: state.members.firstOrNull()?.id.orEmpty()) }
 
-        AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Add Investment") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(INVESTMENT_TYPES) { t ->
-                                FilterChip(selected = assetType == t, onClick = {
-                                    assetType = t
-                                    if (t == "Gold") symbol = "GOLD_INR_GRAM"
-                                }, label = { Text(t) })
-                            }
-                        }
-                    }
-                    item { OutlinedTextField(name, { name = it }, label = { Text("Investment Name") }, singleLine = true) }
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(invested, { invested = it }, label = { Text("Invested ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
-                            OutlinedTextField(currentVal, { currentVal = it }, label = { Text("Current ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
-                        }
-                    }
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(units, { units = it }, label = { Text("Units / g") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(0.8f), singleLine = true)
-                            OutlinedTextField(symbol, { symbol = it }, label = { Text("AMFI / TCS.NS") }, modifier = Modifier.weight(1.2f), singleLine = true)
-                        }
-                    }
-                    if (assetType in listOf("Mutual Fund", "SIP")) {
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(mfQuery, { mfQuery = it }, label = { Text("Search AMFI MF") }, modifier = Modifier.weight(1f), singleLine = true)
-                                TextButton(onClick = { scope.launch { mfResults = MarketDataClient.searchMutualFunds(mfQuery) } }) {
-                                    Text("Find")
-                                }
-                            }
-                        }
-                        items(mfResults.take(4)) { hit ->
-                            Text(
-                                "${hit.schemeCode} — ${hit.schemeName}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable {
-                                    symbol = hit.schemeCode
-                                    name = hit.schemeName.take(40)
-                                    mfResults = emptyList()
-                                }.padding(vertical = 4.dp),
+        SffFormDialog(
+            onDismissRequest = { showAdd = false; editingInvestment = null },
+            title = { Text(if (editing == null) "Add Investment" else "Edit Investment") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val invP = Money.parseRupeesToPaise(invested)
+                        val curP = Money.parseRupeesToPaise(currentVal).takeIf { it > 0L } ?: invP
+                        if (name.isNotBlank() && invP > 0L) {
+                            onSaveInvestment(
+                                InvestmentRecord(
+                                    id = editing?.id ?: "inv_${UUID.randomUUID().toString().take(8)}",
+                                    name = name.trim(),
+                                    assetType = assetType,
+                                    memberId = memberId,
+                                    investedPaise = invP,
+                                    currentValuePaise = curP,
+                                    units = units.toDoubleOrNull() ?: 0.0,
+                                    symbol = symbol.trim(),
+                                    latestPricePaise = editing?.latestPricePaise ?: 0L,
+                                    annualReturnPct = editing?.annualReturnPct ?: 0.0,
+                                    taxSection = taxSec,
+                                    lastUpdatedAt = System.currentTimeMillis(),
+                                )
                             )
+                            showAdd = false
+                            editingInvestment = null
                         }
-                    }
-                    item {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(listOf("" to "No Tax Tag", "80C" to "80C", "80CCD1B" to "80CCD(1B)")) { (k, l) ->
-                                FilterChip(selected = taxSec == k, onClick = { taxSec = k }, label = { Text(l) })
-                            }
-                        }
-                    }
-                    item {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(state.members) { m ->
-                                FilterChip(selected = memberId == m.id, onClick = { memberId = m.id }, label = { Text(m.name.substringBefore(" ")) })
-                            }
-                        }
+                    },
+                    modifier = Modifier.testTag("save_investment_btn"),
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showAdd = false; editingInvestment = null }) { Text("Cancel") } },
+        ) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(INVESTMENT_TYPES) { t ->
+                    FilterChip(selected = assetType == t, onClick = {
+                        assetType = t
+                        if (t == "Gold") symbol = "GOLD_INR_GRAM"
+                    }, label = { Text(t) })
+                }
+            }
+            OutlinedTextField(name, { name = it }, label = { Text("Investment Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(invested, { invested = it }, label = { Text("Invested ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(currentVal, { currentVal = it }, label = { Text("Current ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(units, { units = it }, label = { Text("Units / g") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(0.8f), singleLine = true)
+                OutlinedTextField(symbol, { symbol = it }, label = { Text("AMFI / TCS.NS") }, modifier = Modifier.weight(1.2f), singleLine = true)
+            }
+            if (assetType in listOf("Mutual Fund", "SIP")) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(mfQuery, { mfQuery = it }, label = { Text("Search AMFI MF") }, modifier = Modifier.weight(1f), singleLine = true)
+                    TextButton(onClick = { scope.launch { mfResults = MarketDataClient.searchMutualFunds(mfQuery) } }) {
+                        Text("Find")
                     }
                 }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val invP = Money.parseRupeesToPaise(invested)
-                    val curP = Money.parseRupeesToPaise(currentVal).takeIf { it > 0L } ?: invP
-                    if (name.isNotBlank() && invP > 0L) {
-                        onSaveInvestment(
-                            InvestmentRecord(
-                                id = "inv_${UUID.randomUUID().toString().take(8)}",
-                                name = name.trim(),
-                                assetType = assetType,
-                                memberId = memberId,
-                                investedPaise = invP,
-                                currentValuePaise = curP,
-                                units = units.toDoubleOrNull() ?: 0.0,
-                                symbol = symbol.trim(),
-                                taxSection = taxSec,
-                            )
-                        )
-                        showAdd = false
-                    }
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } },
-        )
+                mfResults.take(4).forEach { hit ->
+                    Text(
+                        "${hit.schemeCode} — ${hit.schemeName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            symbol = hit.schemeCode
+                            name = hit.schemeName.take(40)
+                            mfResults = emptyList()
+                        }.padding(vertical = 4.dp),
+                    )
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf("" to "No Tax Tag", "80C" to "80C", "80CCD1B" to "80CCD(1B)")) { (k, l) ->
+                    FilterChip(selected = taxSec == k, onClick = { taxSec = k }, label = { Text(l) })
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(state.members) { m ->
+                    FilterChip(selected = memberId == m.id, onClick = { memberId = m.id }, label = { Text(m.name.substringBefore(" ")) })
+                }
+            }
+        }
     }
 }
 
@@ -219,12 +222,14 @@ fun CalendarScreen(
     state: HouseholdState,
     onSaveBill: (BillDeadline) -> Unit,
     onMarkPaid: (bill: BillDeadline, actualAmountPaise: Long, paidDateIso: String, logToLedger: Boolean) -> Unit,
+    onMarkUnpaid: (BillDeadline) -> Unit = {},
     onDeleteBill: (String) -> Unit,
     onAddSubscriptionBill: (DetectedSubscription) -> Unit = {},
 ) {
     val hide = state.settings.hideAmounts
     val extras = LocalSffTokens.current
     var showAdd by remember { mutableStateOf(false) }
+    var editingBill by remember { mutableStateOf<BillDeadline?>(null) }
     var billPendingPaid by remember { mutableStateOf<BillDeadline?>(null) }
     val subScan = remember(state.transactions) { SubscriptionDetector.scan(state.transactions) }
     val billTitlesLower = remember(state.billDeadlines) {
@@ -247,31 +252,57 @@ fun CalendarScreen(
         }
         items(state.billDeadlines.sortedWith(compareBy({ it.isPaid }, { it.dueDate })), key = { it.id }) { bill ->
             SffCard {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(bill.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(
-                            "${bill.category} • Due ${DateDisplayFormat.toDisplay(bill.dueDate)} • ${bill.recurrence.replaceFirstChar { it.uppercase() }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (bill.paidDate != null) {
-                            Text("Last paid: ${DateDisplayFormat.toDisplay(bill.paidDate)}", style = MaterialTheme.typography.labelSmall, color = extras.positive)
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f)) {
+                            Text(bill.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${bill.category} • Due ${DateDisplayFormat.toDisplay(bill.dueDate)} • ${bill.recurrence.replaceFirstChar { it.uppercase() }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (bill.paidDate != null) {
+                                Text("Last paid: ${DateDisplayFormat.toDisplay(bill.paidDate)}", style = MaterialTheme.typography.labelSmall, color = extras.positive)
+                            }
                         }
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
                         if (bill.amountPaise > 0L) {
+                            Spacer(Modifier.width(8.dp))
                             MoneyText(bill.amountPaise, hide, fontSizeSp = 14f, fontWeight = FontWeight.Bold)
                         }
-                        Row {
-                            if (!bill.isPaid) {
-                                TextButton(onClick = { billPendingPaid = bill }, modifier = Modifier.testTag("mark_paid_${bill.id}")) {
-                                    Text("Mark Paid")
-                                }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!bill.isPaid) {
+                            TextButton(onClick = { billPendingPaid = bill }, modifier = Modifier.testTag("mark_paid_${bill.id}")) {
+                                Text("Mark Paid")
                             }
-                            IconButton(onClick = { onDeleteBill(bill.id) }) {
-                                Icon(Icons.Default.DeleteOutline, "Delete bill", Modifier.size(18.dp))
+                        } else {
+                            TextButton(
+                                onClick = { onMarkUnpaid(bill) },
+                                modifier = Modifier.testTag("mark_unpaid_${bill.id}"),
+                            ) {
+                                Text("Mark Unpaid")
                             }
+                        }
+                        if (!bill.isPaid && bill.paidDate != null && bill.paidDate == LocalDate.now().toString()) {
+                            TextButton(
+                                onClick = { onMarkUnpaid(bill) },
+                                modifier = Modifier.testTag("undo_paid_${bill.id}"),
+                            ) {
+                                Text("Undo")
+                            }
+                        }
+                        IconButton(
+                            onClick = { editingBill = bill; showAdd = true },
+                            modifier = Modifier.testTag("edit_bill_btn_${bill.id}"),
+                        ) {
+                            Icon(Icons.Default.Edit, "Edit bill", Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { onDeleteBill(bill.id) }) {
+                            Icon(Icons.Default.DeleteOutline, "Delete bill", Modifier.size(18.dp))
                         }
                     }
                 }
@@ -338,50 +369,61 @@ fun CalendarScreen(
     }
 
     if (showAdd) {
-        var title by remember { mutableStateOf("") }
-        var cat by remember { mutableStateOf("Utility") }
-        var amt by remember { mutableStateOf("") }
-        var due by remember { mutableStateOf(LocalDate.now().plusDays(7).toString()) }
-        var rec by remember { mutableStateOf("monthly") }
-        AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Add Bill / Tax Deadline") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(BILL_CATEGORIES) { c ->
-                            FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(c) })
-                        }
-                    }
-                    OutlinedTextField(amt, { amt = it }, label = { Text("Amount ₹ (optional)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    SffDatePickerField(
-                        isoDate = due,
-                        onIsoDateSelected = { due = it },
-                        label = "Due Date (DD-MM-YYYY)",
-                        testTag = "bill_due_date_picker",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("once", "monthly", "quarterly", "yearly")) { r ->
-                            FilterChip(selected = rec == r, onClick = { rec = r }, label = { Text(r.replaceFirstChar { it.uppercase() }) })
-                        }
-                    }
-                }
-            },
+        val editing = editingBill
+        var title by remember(editing?.id) { mutableStateOf(editing?.title.orEmpty()) }
+        var cat by remember(editing?.id) { mutableStateOf(editing?.category ?: "Utility") }
+        var amt by remember(editing?.id) { mutableStateOf(editing?.amountPaise?.takeIf { it > 0L }?.let { "%.0f".format(Money.fromPaise(it)) }.orEmpty()) }
+        var due by remember(editing?.id) { mutableStateOf(editing?.dueDate ?: LocalDate.now().plusDays(7).toString()) }
+        var rec by remember(editing?.id) { mutableStateOf(editing?.recurrence ?: "monthly") }
+        SffFormDialog(
+            onDismissRequest = { showAdd = false; editingBill = null },
+            title = { Text(if (editing == null) "Add Bill / Tax Deadline" else "Edit Bill / Tax Deadline") },
             confirmButton = {
-                Button(onClick = {
-                    if (title.isNotBlank()) {
-                        onSaveBill(BillDeadline("b_${UUID.randomUUID().toString().take(8)}", title.trim(), cat, Money.parseRupeesToPaise(amt), due.trim(), rec))
-                        showAdd = false
-                    }
-                }) { Text("Save") }
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            onSaveBill(
+                                BillDeadline(
+                                    id = editing?.id ?: "b_${UUID.randomUUID().toString().take(8)}",
+                                    title = title.trim(),
+                                    category = cat,
+                                    amountPaise = Money.parseRupeesToPaise(amt),
+                                    dueDate = due.trim(),
+                                    recurrence = rec,
+                                    memberId = editing?.memberId,
+                                    isPaid = editing?.isPaid ?: false,
+                                    paidDate = editing?.paidDate,
+                                )
+                            )
+                            showAdd = false
+                            editingBill = null
+                        }
+                    },
+                    modifier = Modifier.testTag("save_bill_btn"),
+                ) { Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } },
-        )
+            dismissButton = { TextButton(onClick = { showAdd = false; editingBill = null }) { Text("Cancel") } },
+        ) {
+            OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(BILL_CATEGORIES) { c ->
+                    FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(c) })
+                }
+            }
+            OutlinedTextField(amt, { amt = it }, label = { Text("Amount ₹ (optional)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+            SffDatePickerField(
+                isoDate = due,
+                onIsoDateSelected = { due = it },
+                label = "Due Date (DD-MM-YYYY)",
+                testTag = "bill_due_date_picker",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf("once", "monthly", "quarterly", "yearly")) { r ->
+                    FilterChip(selected = rec == r, onClick = { rec = r }, label = { Text(r.replaceFirstChar { it.uppercase() }) })
+                }
+            }
+        }
     }
 
     billPendingPaid?.let { bill ->
@@ -392,56 +434,10 @@ fun CalendarScreen(
         }
         var paidDate by remember(bill.id) { mutableStateOf(LocalDate.now().toString()) }
         var logToLedger by remember(bill.id) { mutableStateOf(true) }
-        AlertDialog(
+        SffFormDialog(
             onDismissRequest = { billPendingPaid = null },
             icon = { Icon(Icons.Default.CheckCircle, contentDescription = null, tint = extras.positive) },
             title = { Text("Mark Paid • ${bill.title}") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        "Edit the actual paid amount if this bill varied (e.g. electricity, gas, or credit card).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = amountInput,
-                        onValueChange = { amountInput = it },
-                        label = { Text("Actual Paid Amount (₹)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("mark_paid_amount_input"),
-                    )
-                    SffDatePickerField(
-                        isoDate = paidDate,
-                        onIsoDateSelected = { paidDate = it },
-                        label = "Paid Date (DD-MM-YYYY)",
-                        testTag = "mark_paid_date_picker",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Log in Ledger", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                "Auto-add expense & update matching EMI balance",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = logToLedger,
-                            onCheckedChange = { logToLedger = it },
-                            modifier = Modifier.testTag("mark_paid_log_switch"),
-                        )
-                    }
-                }
-            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -455,6 +451,46 @@ fun CalendarScreen(
             dismissButton = {
                 TextButton(onClick = { billPendingPaid = null }) { Text("Cancel") }
             },
-        )
+        ) {
+            Text(
+                "Edit the actual paid amount if this bill varied (e.g. electricity, gas, or credit card).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = amountInput,
+                onValueChange = { amountInput = it },
+                label = { Text("Actual Paid Amount (₹)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("mark_paid_amount_input"),
+            )
+            SffDatePickerField(
+                isoDate = paidDate,
+                onIsoDateSelected = { paidDate = it },
+                label = "Paid Date (DD-MM-YYYY)",
+                testTag = "mark_paid_date_picker",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Log in Ledger", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Auto-add expense & update matching EMI balance",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = logToLedger,
+                    onCheckedChange = { logToLedger = it },
+                    modifier = Modifier.testTag("mark_paid_log_switch"),
+                )
+            }
+        }
     }
 }
