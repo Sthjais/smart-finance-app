@@ -88,7 +88,7 @@ fun UserGuideScreen() {
                 icon = Icons.Outlined.Savings,
                 steps = listOf(
                     "Use the Savings tab for family or festival sinking-fund goals and log contributions anytime.",
-                    "Open More → Debt & Loan Manager to compare Snowball vs Avalanche payoff, simulate 1 Extra EMI/year, or tap \"Prepay\" on any active loan to preview months & interest saved and auto-log the payment.",
+                    "Open More → Debt & Loan Manager to compare Smallest Loan First vs Highest Interest First, simulate 1 Extra EMI/year, edit existing loans, or tap \"Prepay\" on any active loan to preview months & interest saved and auto-log the payment.",
                 ),
             ),
             GuideSection(

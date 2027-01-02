@@ -519,6 +519,7 @@ private fun SmartFamilyFinanceShell(
             MoreScreen.REPORTS_EXPORT -> AppStrings.tr("reports_export", lang)
             MoreScreen.USER_GUIDE -> AppStrings.tr("user_guide", lang)
             MoreScreen.SETTINGS -> AppStrings.tr("settings_privacy", lang)
+            MoreScreen.ABOUT_APP -> if (lang == "hi") "ऐप के बारे में" else "About App"
             MoreScreen.HUB -> AppStrings.tr("more_hub", lang)
         }
     } else AppStrings.tr("app_title", lang)
@@ -954,6 +955,12 @@ private fun SmartFamilyFinanceShell(
                                         coachReplayNonce += 1
                                         viewModel.selectTab(MainTab.HOME)
                                     },
+                                    onOpenAbout = { viewModel.openMoreScreen(MoreScreen.ABOUT_APP) },
+                                )
+                                MoreScreen.ABOUT_APP -> AboutAppScreen(
+                                    language = lang,
+                                    dbSizeKb = viewModel.databaseSizeKb(),
+                                    transactionCount = state.transactions.size,
                                 )
                             }
                         }

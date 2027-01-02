@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -625,6 +626,7 @@ fun SettingsScreen(
     onResetSampleData: () -> Unit,
     onFreshStartWipe: () -> Unit = {},
     onReplayTour: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
 ) {
     val s = state.settings
     val lang = s.language
@@ -1323,7 +1325,10 @@ fun SettingsScreen(
                     else "App Version: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • Use the same signing key / Play Store track for seamless updates; export an AES-256 backup before reinstalling.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("app_version_update_info"),
+                    modifier = Modifier
+                        .clickable { onOpenAbout() }
+                        .padding(vertical = 2.dp)
+                        .testTag("app_version_update_info"),
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1560,6 +1565,51 @@ fun SettingsScreen(
                     state.auditLogs.take(10).forEach { log ->
                         Text("${fmt.format(Date(log.timestamp))} • ${log.action}: ${log.detail}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+            }
+        }
+        item {
+            SffCard(
+                modifier = Modifier
+                    .clickable { onOpenAbout() }
+                    .testTag("open_about_app_card"),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Info,
+                            contentDescription = "About app",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (lang == "hi") "सुपर फाइनेंस के बारे में" else "About Super Finance",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (lang == "hi") "संस्करण v${BuildConfig.VERSION_NAME} (बिल्ड ${BuildConfig.VERSION_CODE}) • नया क्या है व अपडेट जाँचें"
+                            else "Version v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • What's New & verify update",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open About",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

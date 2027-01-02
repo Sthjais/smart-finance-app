@@ -32,6 +32,7 @@ import com.example.ui.components.EmptyHint
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SffCard
 import com.example.ui.components.SffDatePickerField
+import com.example.ui.components.SffFormDialog
 import com.example.ui.theme.LocalSffTokens
 import java.time.LocalDate
 import java.util.UUID
@@ -289,32 +290,9 @@ fun SavingsScreen(
         var cat by remember { mutableStateOf("Emergency") }
         var target by remember { mutableStateOf("") }
         var targetDate by remember { mutableStateOf(LocalDate.now().plusYears(1).toString()) }
-        AlertDialog(
+        SffFormDialog(
             onDismissRequest = { showNewGoal = false },
             title = { Text(AppStrings.tr("new_goal", lang)) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(name, { name = it }, label = { Text(if (lang == "hi") "लक्ष्य का नाम" else "Goal Name") }, singleLine = true)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(GOAL_CATEGORIES) { c ->
-                            FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(c) }, shape = CircleShape)
-                        }
-                    }
-                    OutlinedTextField(target, { target = it }, label = { Text(if (lang == "hi") "लक्ष्य राशि (₹)" else "Target Amount (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    SffDatePickerField(
-                        isoDate = targetDate,
-                        onIsoDateSelected = { targetDate = it },
-                        label = if (lang == "hi") "लक्ष्य तिथि (DD-MM-YYYY)" else "Target Date (DD-MM-YYYY)",
-                        confirmLabel = AppStrings.tr("save", lang),
-                        cancelLabel = AppStrings.tr("cancel", lang),
-                        testTag = "goal_target_date_picker",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
             confirmButton = {
                 Button(onClick = {
                     val paise = Money.parseRupeesToPaise(target)
@@ -326,30 +304,33 @@ fun SavingsScreen(
                 }) { Text(AppStrings.tr("save", lang)) }
             },
             dismissButton = { TextButton(onClick = { showNewGoal = false }) { Text(AppStrings.tr("cancel", lang)) } },
-        )
+        ) {
+            OutlinedTextField(name, { name = it }, label = { Text(if (lang == "hi") "लक्ष्य का नाम" else "Goal Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(GOAL_CATEGORIES) { c ->
+                    FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(c) }, shape = CircleShape)
+                }
+            }
+            OutlinedTextField(target, { target = it }, label = { Text(if (lang == "hi") "लक्ष्य राशि (₹)" else "Target Amount (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+            SffDatePickerField(
+                isoDate = targetDate,
+                onIsoDateSelected = { targetDate = it },
+                label = if (lang == "hi") "लक्ष्य तिथि (DD-MM-YYYY)" else "Target Date (DD-MM-YYYY)",
+                confirmLabel = AppStrings.tr("save", lang),
+                cancelLabel = AppStrings.tr("cancel", lang),
+                testTag = "goal_target_date_picker",
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 
     contribGoal?.let { g ->
         var amount by remember { mutableStateOf("") }
         var note by remember { mutableStateOf("") }
         var memberId by remember { mutableStateOf(state.members.firstOrNull()?.id.orEmpty()) }
-        AlertDialog(
+        SffFormDialog(
             onDismissRequest = { contribGoal = null },
             title = { Text("${AppStrings.tr("contribute", lang)} • ${g.name}") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(amount, { amount = it }, label = { Text(if (lang == "hi") "राशि (₹)" else "Amount (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(note, { note = it }, label = { Text(if (lang == "hi") "नोट (वैकल्पिक)" else "Note (optional)") }, singleLine = true)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(state.members) { m ->
-                            FilterChip(selected = memberId == m.id, onClick = { memberId = m.id }, label = { Text(m.name.substringBefore(" ")) }, shape = CircleShape)
-                        }
-                    }
-                }
-            },
             confirmButton = {
                 Button(onClick = {
                     val p = Money.parseRupeesToPaise(amount)
@@ -361,6 +342,14 @@ fun SavingsScreen(
                 }) { Text(AppStrings.tr("add", lang)) }
             },
             dismissButton = { TextButton(onClick = { contribGoal = null }) { Text(AppStrings.tr("cancel", lang)) } },
-        )
+        ) {
+            OutlinedTextField(amount, { amount = it }, label = { Text(if (lang == "hi") "राशि (₹)" else "Amount (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(note, { note = it }, label = { Text(if (lang == "hi") "नोट (वैकल्पिक)" else "Note (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(state.members) { m ->
+                    FilterChip(selected = memberId == m.id, onClick = { memberId = m.id }, label = { Text(m.name.substringBefore(" ")) }, shape = CircleShape)
+                }
+            }
+        }
     }
 }

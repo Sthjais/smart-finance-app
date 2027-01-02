@@ -45,6 +45,7 @@ enum class MoreScreen(val route: String) {
     BILL_SPLIT("bill_split"),
     USER_GUIDE("user_guide"),
     SETTINGS("settings"),
+    ABOUT_APP("about_app"),
 }
 
 data class UiBanner(val message: String, val isError: Boolean = false)
@@ -294,7 +295,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun backFromMoreScreen() {
-        _moreScreen.value = MoreScreen.HUB
+        _moreScreen.value = if (_moreScreen.value == MoreScreen.ABOUT_APP) MoreScreen.SETTINGS else MoreScreen.HUB
     }
 
     fun openLedgerWithCategory(category: String) {
