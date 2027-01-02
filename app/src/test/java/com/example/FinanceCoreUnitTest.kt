@@ -867,4 +867,149 @@ class FinanceCoreUnitTest {
         assertEquals(23 to 59, com.example.service.ReminderHelper.parseTimeHourMinute("99:99"))
         assertEquals(20 to 0, com.example.service.ReminderHelper.parseTimeHourMinute("bad-input"))
     }
+
+    @Test
+    fun loanClosingPlannerReportsBaselineSavingsAndOrder() {
+        val home = LoanRecord("l1", "Home Loan", "HDFC", "m1", Money.toPaise(45_00_000.0), Money.toPaise(36_40_000.0), 8.65, Money.toPaise(38_500.0), 4, 156)
+        val car = LoanRecord("l2", "Car Loan", "ICICI", "m1", Money.toPaise(7_50_000.0), Money.toPaise(3_85_000.0), 9.40, Money.toPaise(14_200.0), 5, 31)
+        val sameOrderCmp = Calculators.compareSnowballVsAvalanche(listOf(home, car), Money.toPaise(5_000.0))
+        assertTrue(sameOrderCmp.samePayoffOrder)
+        assertEquals("Car Loan", sameOrderCmp.firstSmallestLoanName)
+        assertEquals("Car Loan", sameOrderCmp.firstHighestRateLoanName)
+        assertTrue(sameOrderCmp.baselineInterestPaise > sameOrderCmp.avalancheInterestPaise)
+        assertTrue(sameOrderCmp.baselineMonths >= sameOrderCmp.avalancheMonths)
+
+        val personal = LoanRecord("l3", "Personal Loan", "SBI", "m1", Money.toPaise(10_00_000.0), Money.toPaise(8_00_000.0), 14.0, Money.toPaise(25_000.0), 10, 42)
+        val diffOrderCmp = Calculators.compareSnowballVsAvalanche(listOf(home, car, personal), Money.toPaise(10_000.0))
+        assertFalse(diffOrderCmp.samePayoffOrder)
+        assertEquals("Car Loan", diffOrderCmp.firstSmallestLoanName)
+        assertEquals("Personal Loan", diffOrderCmp.firstHighestRateLoanName)
+        assertEquals("Avalanche", diffOrderCmp.recommended)
+        assertTrue(diffOrderCmp.savedInterestPaise > 0L)
+    }
+
+    @Test
+    fun ledgerFilterEngineAndSortOrdersWork() {
+        val txs = listOf(
+            TxRecord("t1", "2026-12-02", "expense", 150_000L, "Groceries", "DMart", "m1", paymentMethod = "UPI"),
+            TxRecord("t2", "2026-12-15", "expense", 45_000L, "Dining & Food", "Swiggy", "m1", paymentMethod = "Card"),
+            TxRecord("t3", "2026-12-10", "income", 85_00_000L, "Salary", "Acme Corp", "m1", paymentMethod = "NetBanking"),
+            TxRecord("t4", "2026-11-20", "expense", 20_000L, "Transport & Fuel", "Auto", "m1", paymentMethod = "Cash"),
+        )
+        // Sort: Newest -> Oldest
+        val newest = LedgerFilterEngine.filterAndSort(txs, null, "2026-12", emptySet(), LedgerFilterQuery(period = "all", sortOrder = LedgerSortOrder.NEWEST_FIRST))
+        assertEquals(listOf("t2", "t3", "t1", "t4"), newest.map { it.id })
+
+        // Sort: Oldest -> Newest
+        val oldest = LedgerFilterEngine.filterAndSort(txs, null, "2026-12", emptySet(), LedgerFilterQuery(period = "all", sortOrder = LedgerSortOrder.OLDEST_FIRST))
+        assertEquals(listOf("t4", "t1", "t3", "t2"), oldest.map { it.id })
+
+        // Sort: Amount Low -> High
+        val lowHigh = LedgerFilterEngine.filterAndSort(txs, null, "2026-12", emptySet(), LedgerFilterQuery(period = "all", sortOrder = LedgerSortOrder.AMOUNT_LOW_HIGH))
+        assertEquals(listOf("t4", "t2", "t1", "t3"), lowHigh.map { it.id })
+
+        // Sort: Amount High -> Low
+        val highLow = LedgerFilterEngine.filterAndSort(txs, null, "2026-12", emptySet(), LedgerFilterQuery(period = "all", sortOrder = LedgerSortOrder.AMOUNT_HIGH_LOW))
+        assertEquals(listOf("t3", "t1", "t2", "t4"), highLow.map { it.id })
+
+        // Sort: Title A -> Z
+        val az = LedgerFilterEngine.filterAndSort(txs, null, "2026-12", emptySet(), LedgerFilterQuery(period = "all", sortOrder = LedgerSortOrder.TITLE_AZ))
+        assertEquals(listOf("t3", "t4", "t1", "t2"), az.map { it.id })
+
+        // Search by Indian DD-MM-YYYY date
+        val byDate = LedgerFilterEngine.filterAndSort(txs, null, "2026-12", emptySet(), LedgerFilterQuery(period = "all", search = "15-12-2026"))
+        assertEquals(listOf("t2"), byDate.map { it.id })
+
+        // Custom date range (even if reversed)
+        val range = LedgerFilterEngine.filterAndSort(
+            txs, null, "2026-12", emptySet(),
+            LedgerFilterQuery(period = "custom", customFromIso = "2026-12-12", customToIso = "2026-12-01"),
+        )
+        assertEquals(listOf("t3", "t1"), range.map { it.id })
+
+        // Payment mode + amount range filter
+        val payAmt = LedgerFilterEngine.filterAndSort(
+            txs, null, "2026-12", emptySet(),
+            LedgerFilterQuery(period = "all", paymentMethodFilter = "UPI", minAmountPaise = 100_000L, maxAmountPaise = 200_000L),
+        )
+        assertEquals(listOf("t1"), payAmt.map { it.id })
+
+        // Last month period
+        val lastMo = LedgerFilterEngine.filterAndSort(txs, null, "2026-12", emptySet(), LedgerFilterQuery(period = "last_month"))
+        assertEquals(listOf("t4"), lastMo.map { it.id })
+
+        // Net total
+        assertEquals(85_00_000L - 150_000L - 45_000L, LedgerFilterEngine.computeNetPaise(txs.take(3)))
+    }
+
+    @Test
+    fun statementParserCsvColumnMapperHandlesPreambleAndBothModes() {
+        val hdfcStyle = """
+            Account Statement
+            Customer: Satish Sharma
+            Date,Narration,Chq/Ref,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance
+            01/12/2026,Opening Balance,,,,,50000.00
+            05/12/2026,UPI-DMart Retail,123,05/12/2026,1450.00,,48550.00
+            10-Dec-2026,NEFT SALARY CREDIT,456,10/12/2026,,85000.00,133550.00
+        """.trimIndent()
+        val preview = com.example.service.StatementParser.inspectCsv(hdfcStyle)!!
+        assertEquals(2, preview.headerRowIndex)
+        assertFalse(preview.suggestedMapping.useSingleAmountColumn)
+        val existing = listOf(TxRecord("dup1", "2026-12-05", "expense", 145_000L, "Groceries", "DMart", "m1"))
+        val rows = com.example.service.StatementParser.parseCsvWithMapping(hdfcStyle, preview.suggestedMapping, existing)
+        assertEquals(2, rows.size)
+        assertTrue(rows[0].isDuplicate)
+        assertFalse(rows[0].selected)
+        assertEquals("2026-12-10", rows[1].date)
+        assertEquals(TxType.INCOME.key, rows[1].type)
+        assertEquals(85_00_000L, rows[1].amountPaise)
+
+        // Single Amount + Dr/Cr column mode with MM/DD/YYYY
+        val singleColCsv = """
+            Txn Date,Particulars,Amount,Dr/Cr
+            12/18/2026,Swiggy Food,499.00,DR
+            12/20/2026,Refund Amazon,1200.00,CR
+        """.trimIndent()
+        val p2 = com.example.service.StatementParser.inspectCsv(singleColCsv)!!
+        assertTrue(p2.suggestedMapping.useSingleAmountColumn)
+        val mapped = com.example.service.StatementParser.parseCsvWithMapping(
+            singleColCsv,
+            p2.suggestedMapping.copy(dateFormat = com.example.service.StatementParser.CsvDateFormat.MDY),
+            emptyList(),
+        )
+        assertEquals(2, mapped.size)
+        assertEquals("2026-12-18", mapped[0].date)
+        assertEquals(TxType.EXPENSE.key, mapped[0].type)
+        assertEquals(49_900L, mapped[0].amountPaise)
+        assertEquals("2026-12-20", mapped[1].date)
+        assertEquals(TxType.INCOME.key, mapped[1].type)
+        assertEquals(120_000L, mapped[1].amountPaise)
+    }
+
+    @Test
+    fun ledgerGroupByDateBuildsTodayYesterdayAndNetSubtotals() {
+        val today = LocalDate.of(2027, 1, 2)
+        val rows = listOf(
+            TxRecord("t1", "2027-01-02", "income", 500_000L, "Salary", "Bonus", "m1"),
+            TxRecord("t2", "2027-01-02", "expense", 120_000L, "Groceries", "DMart", "m1"),
+            TxRecord("t3", "2027-01-01", "expense", 45_000L, "Dining & Food", "Swiggy", "m1"),
+            TxRecord("t4", "2026-12-25", "transfer", 200_000L, "Transfer", "To Mom", "m1", toMemberId = "m2"),
+            TxRecord("t5", "2026-12-25", "expense", 50_000L, "Shopping", "Gift", "m1"),
+        )
+        val en = LedgerFilterEngine.groupByDate(rows, language = "en", today = today)
+        assertEquals(3, en.size)
+        assertEquals("Today • 02-01-2027", en[0].label)
+        assertEquals(listOf("t1", "t2"), en[0].entries.map { it.id })
+        assertEquals(380_000L, en[0].netPaise)
+        assertEquals("Yesterday • 01-01-2027", en[1].label)
+        assertEquals(-45_000L, en[1].netPaise)
+        assertEquals("25-12-2026", en[2].label)
+        assertEquals(-50_000L, en[2].netPaise) // transfer excluded from net
+
+        val hi = LedgerFilterEngine.groupByDate(rows, language = "hi", today = today)
+        assertEquals("आज • 02-01-2027", hi[0].label)
+        assertEquals("कल • 01-01-2027", hi[1].label)
+        assertEquals("25-12-2026", hi[2].label)
+    }
 }
+

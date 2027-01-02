@@ -488,4 +488,105 @@ class ExampleRobolectricTest {
     val postedSecond = com.example.service.ReminderHelper.postReminderNotification(context, isHindi = true, respectDailyDedup = true)
     assertFalse(postedSecond)
   }
+
+  @Test
+  fun `billUndoPrefs persists and removes complete bill and loan snapshot`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    BillUndoPrefs.clearAll(context)
+    val bill = BillDeadline(
+      id = "b_emi_home",
+      title = "Home Loan EMI",
+      category = "EMI",
+      amountPaise = 38_50_000L,
+      dueDate = "2026-12-05",
+      recurrence = "monthly",
+      isPaid = false,
+      paidDate = null,
+    )
+    val loan = LoanRecord(
+      id = "l_home",
+      name = "Home Loan",
+      lender = "HDFC",
+      memberId = "m1",
+      principalPaise = 45_00_00_000L,
+      remainingPaise = 36_40_00_000L,
+      annualInterestPct = 8.65,
+      emiPaise = 38_50_000L,
+      dueDayOfMonth = 5,
+      tenureMonthsRemaining = 156,
+    )
+    val snap = BillUndoSnapshot(
+      previousBill = bill,
+      postedTxId = "bill_b_emi_home_2026-12-05",
+      previousLoan = loan,
+    )
+    BillUndoPrefs.save(context, snap)
+
+    val loaded = BillUndoPrefs.getForBill(context, "b_emi_home")
+    org.junit.Assert.assertNotNull(loaded)
+    assertEquals("2026-12-05", loaded!!.previousBill.dueDate)
+    assertEquals("bill_b_emi_home_2026-12-05", loaded.postedTxId)
+    assertEquals(156, loaded.previousLoan?.tenureMonthsRemaining)
+    assertEquals(36_40_00_000L, loaded.previousLoan?.remainingPaise)
+    assertEquals("b_emi_home", BillUndoPrefs.getLast(context)?.previousBill?.id)
+
+    BillUndoPrefs.remove(context, "b_emi_home")
+    org.junit.Assert.assertNull(BillUndoPrefs.getForBill(context, "b_emi_home"))
+    org.junit.Assert.assertNull(BillUndoPrefs.getLast(context))
+  }
+
+  @Test
+  fun `csvProfilePrefs saves overwrites and deletes bank mapping profiles`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    context.getSharedPreferences("sff_csv_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+    assertTrue(CsvProfilePrefs.loadAll(context).isEmpty())
+
+    val hdfc = SavedCsvProfile(
+      name = "HDFC Bank",
+      mapping = com.example.service.StatementParser.CsvColumnMapping(
+        headerRowIndex = 2,
+        dateCol = 0,
+        descCol = 1,
+        useSingleAmountColumn = false,
+        debitCol = 4,
+        creditCol = 5,
+        dateFormat = com.example.service.StatementParser.CsvDateFormat.DMY,
+      ),
+    )
+    val sbi = SavedCsvProfile(
+      name = "SBI",
+      mapping = com.example.service.StatementParser.CsvColumnMapping(
+        headerRowIndex = 1,
+        dateCol = 0,
+        descCol = 2,
+        useSingleAmountColumn = true,
+        amountCol = 3,
+        drCrCol = 4,
+        dateFormat = com.example.service.StatementParser.CsvDateFormat.MDY,
+      ),
+    )
+
+    CsvProfilePrefs.save(context, hdfc)
+    CsvProfilePrefs.save(context, sbi)
+    val loaded = CsvProfilePrefs.loadAll(context)
+    assertEquals(2, loaded.size)
+    assertEquals("SBI", loaded[0].name)
+    assertTrue(loaded[0].mapping.useSingleAmountColumn)
+    assertEquals(com.example.service.StatementParser.CsvDateFormat.MDY, loaded[0].mapping.dateFormat)
+    assertEquals("HDFC Bank", loaded[1].name)
+    assertEquals(4, loaded[1].mapping.debitCol)
+    assertEquals(5, loaded[1].mapping.creditCol)
+
+    // Case-insensitive overwrite moves updated profile to front without duplicating
+    val updatedHdfc = hdfc.copy(name = "hdfc bank", mapping = hdfc.mapping.copy(descCol = 2))
+    val afterOverwrite = CsvProfilePrefs.save(context, updatedHdfc)
+    assertEquals(2, afterOverwrite.size)
+    assertEquals("hdfc bank", afterOverwrite[0].name)
+    assertEquals(2, afterOverwrite[0].mapping.descCol)
+
+    val afterDelete = CsvProfilePrefs.delete(context, "SBI")
+    assertEquals(1, afterDelete.size)
+    assertEquals("hdfc bank", afterDelete[0].name)
+  }
 }
+
