@@ -63,11 +63,88 @@ object MorningAlertScheduler {
     }
 }
 
+object EveningReminderScheduler {
+    const val ACTION_EVENING_REMINDER = "com.example.ACTION_EVENING_REMINDER"
+    private const val REQ_CODE = 4202
+
+    private fun pendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, MorningAlertReceiver::class.java).apply {
+            action = ACTION_EVENING_REMINDER
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            REQ_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    fun syncSchedule(context: Context, enabled: Boolean, timeStr: String) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val pi = pendingIntent(context)
+        if (!enabled) {
+            am.cancel(pi)
+            return
+        }
+        val (hour, minute) = ReminderHelper.parseTimeHourMinute(timeStr)
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis() + 60_000L) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        runCatching {
+            am.setInexactRepeating(
+                AlarmManager.RTC_WAKEUP,
+                cal.timeInMillis,
+                AlarmManager.INTERVAL_DAY,
+                pi,
+            )
+        }
+    }
+}
+
 class MorningAlertReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED) {
             MorningAlertScheduler.syncSchedule(context)
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val settings = AppDatabase.getInstance(context).financeDao().getSettingsOnce()
+                    if (settings != null) {
+                        EveningReminderScheduler.syncSchedule(
+                            context,
+                            settings.eveningReminderEnabled,
+                            settings.eveningReminderTime,
+                        )
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+        if (action == EveningReminderScheduler.ACTION_EVENING_REMINDER) {
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val settings = AppDatabase.getInstance(context).financeDao().getSettingsOnce()
+                    if (settings?.eveningReminderEnabled == true) {
+                        ReminderHelper.postReminderNotification(
+                            context = context,
+                            isHindi = settings.language == "hi",
+                            respectDailyDedup = true,
+                        )
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
             return
         }
         if (action != MorningAlertScheduler.ACTION_MORNING_ALERTS) return

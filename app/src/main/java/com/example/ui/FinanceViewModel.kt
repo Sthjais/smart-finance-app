@@ -124,6 +124,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                         runAutoBackupNow(getApplication(), silent = true)
                     }
                     com.example.service.MorningAlertScheduler.syncSchedule(getApplication())
+                    com.example.service.EveningReminderScheduler.syncSchedule(
+                        getApplication(),
+                        s.settings.eveningReminderEnabled,
+                        s.settings.eveningReminderTime,
+                    )
                 }
                 pushWidgetUpdate(s)
             }
@@ -170,6 +175,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 AlertSchedulePrefs.importFromJson(context, it)
                 com.example.service.MorningAlertScheduler.syncSchedule(context)
             }
+            com.example.service.EveningReminderScheduler.syncSchedule(
+                context,
+                restored.settings.eveningReminderEnabled,
+                restored.settings.eveningReminderTime,
+            )
             repo.log("Onboarding Restore", "Restored ${restored.transactions.size} transactions & settings")
             _needsOnboarding.value = false
             showMessage("Restored ${restored.transactions.size} entries, rules and settings!")
@@ -228,7 +238,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         if (ReminderHelper.shouldShowEveningPrompt(s.eveningReminderEnabled, s.eveningReminderTime)) {
-            ReminderHelper.postReminderNotification(getApplication())
+            ReminderHelper.postReminderNotification(getApplication(), isHindi = s.language == "hi")
         }
     }
 
@@ -345,7 +355,17 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val s = state.value.settings
-        viewModelScope.launch { repo.updateSettings(transform(s)) }
+        val updated = transform(s)
+        viewModelScope.launch { repo.updateSettings(updated) }
+        if (updated.eveningReminderEnabled != s.eveningReminderEnabled ||
+            updated.eveningReminderTime != s.eveningReminderTime
+        ) {
+            com.example.service.EveningReminderScheduler.syncSchedule(
+                getApplication(),
+                updated.eveningReminderEnabled,
+                updated.eveningReminderTime,
+            )
+        }
     }
 
     // Transactions
@@ -932,6 +952,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 AlertSchedulePrefs.importFromJson(context, it)
                 com.example.service.MorningAlertScheduler.syncSchedule(context)
             }
+            com.example.service.EveningReminderScheduler.syncSchedule(
+                context,
+                pending.targetState.settings.eveningReminderEnabled,
+                pending.targetState.settings.eveningReminderTime,
+            )
             repo.log("Encrypted Restore", "Restored ${pending.preview.addedTransactions} transactions")
             showMessage("Restored ${pending.preview.addedTransactions} transactions from backup")
         } else {
@@ -948,6 +973,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 AlertSchedulePrefs.importFromJson(context, it)
                 com.example.service.MorningAlertScheduler.syncSchedule(context)
             }
+            com.example.service.EveningReminderScheduler.syncSchedule(
+                context,
+                pending.targetState.settings.eveningReminderEnabled,
+                pending.targetState.settings.eveningReminderTime,
+            )
             repo.log("Multi-Device Merge", "Added ${pending.preview.addedTransactions}, skipped ${pending.preview.skippedDuplicates} duplicates")
             showMessage("Merged! Added ${pending.preview.addedTransactions} tx, skipped ${pending.preview.skippedDuplicates} duplicates")
         }

@@ -1034,19 +1034,22 @@ fun SettingsScreen(
                                         if (isNotEmpty()) append(" • ")
                                         append("#$it")
                                     }
-                                }.ifBlank { "Category auto-fill" },
+                                }.ifBlank { if (lang == "hi") "श्रेणी ऑटो-फ़िल" else "Category auto-fill" },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         IconButton(onClick = { rules = AutoTagRulePrefs.deleteRule(rulesContext, rule.id) }) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete rule", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Default.DeleteOutline, contentDescription = if (lang == "hi") "नियम हटाएं" else "Delete rule", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
                 if (rules.size > 5) {
                     TextButton(onClick = { showAllRules = !showAllRules }) {
-                        Text(if (showAllRules) "Show fewer" else "Show all ${rules.size} rules")
+                        Text(
+                            if (showAllRules) (if (lang == "hi") "कम दिखाएं" else "Show fewer")
+                            else (if (lang == "hi") "सभी ${rules.size} नियम दिखाएं" else "Show all ${rules.size} rules")
+                        )
                     }
                 }
             }
@@ -1074,10 +1077,15 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Fingerprint / Face Unlock", style = MaterialTheme.typography.bodyMedium)
+                            Text(if (lang == "hi") "फ़िंगरप्रिंट / फ़ेस अनलॉक" else "Fingerprint / Face Unlock", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                if (canBio) "Unlock faster with biometrics (PIN fallback ready)"
-                                else "Enroll fingerprint/face in Android Settings to enable",
+                                if (canBio) {
+                                    if (lang == "hi") "बायोमेट्रिक से तुरंत खोलें (PIN विकल्प तैयार)"
+                                    else "Unlock faster with biometrics (PIN fallback ready)"
+                                } else {
+                                    if (lang == "hi") "चालू करने के लिए Android सेटिंग में फ़िंगरप्रिंट/फ़ेस जोड़ें"
+                                    else "Enroll fingerprint/face in Android Settings to enable"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1090,13 +1098,22 @@ fun SettingsScreen(
                         )
                     }
                     TextButton(onClick = { onUpdateSettings { it.copy(appPinHash = "", biometricEnabled = false, autoLockMinutes = 0) } }) {
-                        Text("Remove App PIN Lock", color = MaterialTheme.colorScheme.error)
+                        Text(if (lang == "hi") "ऐप PIN लॉक हटाएं" else "Remove App PIN Lock", color = MaterialTheme.colorScheme.error)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("Inactivity Auto-Lock", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (lang == "hi") "निष्क्रियता ऑटो-लॉक" else "Inactivity Auto-Lock",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(listOf(0 to "Off", 2 to "2 min", 5 to "5 min", 15 to "15 min")) { (mins, lbl) ->
+                    val lockOpts = if (lang == "hi") {
+                        listOf(0 to "बंद", 2 to "2 मि", 5 to "5 मि", 15 to "15 मि")
+                    } else {
+                        listOf(0 to "Off", 2 to "2 min", 5 to "5 min", 15 to "15 min")
+                    }
+                    items(lockOpts) { (mins, lbl) ->
                         FilterChip(selected = s.autoLockMinutes == mins, onClick = { onUpdateSettings { it.copy(autoLockMinutes = mins) } }, label = { Text(lbl) })
                     }
                 }
@@ -1115,7 +1132,12 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 ToggleRow(if (lang == "hi") "ऐप खोलने पर लाइव भाव सिंक करें" else "Sync Live Prices on App Open", s.syncOnOpen) { v -> onUpdateSettings { it.copy(syncOnOpen = v) } }
-                Text("Zero background polling loops — syncs once on open when online.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (lang == "hi") "बैकग्राउंड में बार-बार डेटा नहीं कटता — ऑनलाइन होने पर ऐप खोलते ही एक बार सिंक होता है।"
+                    else "Zero background polling loops — syncs once on open when online.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Spacer(Modifier.height(8.dp))
                 val alertCtx = LocalContext.current
                 var hasNotifPerm by remember {
@@ -1140,6 +1162,26 @@ fun SettingsScreen(
                 ) { v ->
                     onUpdateSettings { it.copy(eveningReminderEnabled = v) }
                     if (v) ensureNotifPermission()
+                }
+                Text(
+                    if (lang == "hi") "पूरी तरह ऑफ़लाइन शेड्यूल्ड अलर्ट — ऐप बंद होने पर भी याद दिलाएगा।"
+                    else "100% offline scheduled reminder — notifies even when the app is closed.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (s.eveningReminderEnabled) {
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("19:00" to "7 PM", "20:00" to "8 PM", "21:00" to "9 PM", "22:00" to "10 PM")) { (isoTime, label) ->
+                            FilterChip(
+                                selected = s.eveningReminderTime == isoTime,
+                                onClick = { onUpdateSettings { it.copy(eveningReminderTime = isoTime) } },
+                                label = { Text(label, maxLines = 1) },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("evening_time_chip_$isoTime"),
+                            )
+                        }
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
                 var alertCfg by remember { mutableStateOf(AlertSchedulePrefs.load(alertCtx)) }
@@ -1269,14 +1311,15 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Local Room SQLite database: $dbSizeKb KB • Android Auto Backup enabled • All 15 tables + settings backed up (no receipts)",
+                    if (lang == "hi") "लोकल Room डेटाबेस: $dbSizeKb KB • Android ऑटो-बैकअप चालू • सभी 15 टेबल, सेटिंग्स, UPI आईडी और नियम सेव (रसीद फ़ोटो छोड़कर)"
+                    else "Local Room SQLite database: $dbSizeKb KB • Android Auto Backup enabled • All 15 tables + settings backed up (no receipts)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { showEncrypt = true }, modifier = Modifier.weight(1f).testTag("encrypted_backup_btn")) {
-                        Text("AES-256 Backup")
+                        Text(if (lang == "hi") "AES-256 बैकअप" else "AES-256 Backup")
                     }
                     OutlinedButton(onClick = { restorePicker.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f)) {
                         Text(if (lang == "hi") "रीस्टोर करें" else "Restore")
@@ -1291,8 +1334,13 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    if (s.backupFolderUri.isBlank()) "Pick a folder once — saves rolling backup + yearly FY archive automatically every week."
-                    else "Folder connected • Auto-writes SFF_AutoBackup_Latest.json + yearly FY archive.",
+                    if (s.backupFolderUri.isBlank()) {
+                        if (lang == "hi") "एक बार फ़ोल्डर चुनें — हर हफ़्ते बैकअप और वार्षिक FY संग्रह अपने आप सेव होगा।"
+                        else "Pick a folder once — saves rolling backup + yearly FY archive automatically every week."
+                    } else {
+                        if (lang == "hi") "फ़ोल्डर जुड़ा है • SFF_AutoBackup_Latest.json और वार्षिक FY संग्रह ऑटो-सेव होते हैं।"
+                        else "Folder connected • Auto-writes SFF_AutoBackup_Latest.json + yearly FY archive."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1303,7 +1351,10 @@ fun SettingsScreen(
                         shape = CircleShape,
                         modifier = Modifier.weight(1f).testTag("pick_backup_folder_btn"),
                     ) {
-                        Text(if (s.backupFolderUri.isBlank()) "Pick Folder" else "Change Folder")
+                        Text(
+                            if (s.backupFolderUri.isBlank()) (if (lang == "hi") "फ़ोल्डर चुनें" else "Pick Folder")
+                            else (if (lang == "hi") "फ़ोल्डर बदलें" else "Change Folder")
+                        )
                     }
                     if (s.backupFolderUri.isNotBlank()) {
                         FilledTonalButton(
@@ -1311,7 +1362,7 @@ fun SettingsScreen(
                             shape = CircleShape,
                             modifier = Modifier.weight(1f).testTag("run_auto_backup_now_btn"),
                         ) {
-                            Text("Backup Now")
+                            Text(if (lang == "hi") "अभी बैकअप" else "Backup Now")
                         }
                     }
                 }

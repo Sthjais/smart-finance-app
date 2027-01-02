@@ -380,18 +380,26 @@ fun TransactionModal(
             )
 
             matchedRule?.let { rule ->
-                AssistChip(
-                    onClick = {},
-                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.testTag("tx_rule_matched_chip"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                         Text(
                             if (language == "hi") "नियम लागू: '${rule.keyword}' → ${rule.category}"
                             else "Rule matched: '${rule.keyword}' → ${rule.category}",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
                         )
-                    },
-                    modifier = Modifier.testTag("tx_rule_matched_chip"),
-                )
+                    }
+                }
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

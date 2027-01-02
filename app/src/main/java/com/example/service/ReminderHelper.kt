@@ -30,30 +30,50 @@ object ReminderHelper {
         }
     }
 
-    fun shouldShowEveningPrompt(enabled: Boolean, timeStr: String): Boolean {
-        if (!enabled) return false
-        val parts = timeStr.split(":")
-        val hour = parts.getOrNull(0)?.toIntOrNull() ?: 20
-        val min = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        val now = LocalTime.now()
-        return !now.isBefore(LocalTime.of(hour.coerceIn(0, 23), min.coerceIn(0, 59)))
+    private const val EVENING_DEDUP_PREFS = "sff_evening_reminder_log"
+
+    fun parseTimeHourMinute(timeStr: String): Pair<Int, Int> {
+        val parts = timeStr.trim().split(":")
+        val hour = (parts.getOrNull(0)?.toIntOrNull() ?: 20).coerceIn(0, 23)
+        val min = (parts.getOrNull(1)?.toIntOrNull() ?: 0).coerceIn(0, 59)
+        return hour to min
     }
 
-    fun postReminderNotification(context: Context) {
+    fun shouldShowEveningPrompt(enabled: Boolean, timeStr: String): Boolean {
+        if (!enabled) return false
+        val (hour, min) = parseTimeHourMinute(timeStr)
+        val now = LocalTime.now()
+        return !now.isBefore(LocalTime.of(hour, min))
+    }
+
+    fun postReminderNotification(
+        context: Context,
+        isHindi: Boolean = false,
+        respectDailyDedup: Boolean = true,
+    ): Boolean {
+        val todayKey = java.time.LocalDate.now().toString()
+        val dedupPrefs = context.getSharedPreferences(EVENING_DEDUP_PREFS, Context.MODE_PRIVATE)
+        if (respectDailyDedup && dedupPrefs.getString("last_posted_day", "") == todayKey) {
+            return false
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
+            if (!granted) return false
         }
         ensureChannel(context)
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        val title = if (isHindi) "आज का खर्च दर्ज किया?" else context.getString(R.string.notif_reminder_title)
+        val body = if (isHindi) "दिन का हिसाब पूरा करने के लिए आज के लेनदेन जोड़ें।" else context.getString(R.string.notif_reminder_body)
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(context.getString(R.string.notif_reminder_title))
-            .setContentText(context.getString(R.string.notif_reminder_body))
+            .setContentTitle(title)
+            .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .build()
         nm.notify(NOTIF_ID, notif)
+        dedupPrefs.edit().putString("last_posted_day", todayKey).apply()
+        return true
     }
 
     /**
