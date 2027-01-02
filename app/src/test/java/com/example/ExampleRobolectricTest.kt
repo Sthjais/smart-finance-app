@@ -467,4 +467,25 @@ class ExampleRobolectricTest {
     BackupNudgePrefs.clearSnooze(context)
     assertTrue(BackupNudgePrefs.shouldShowNudge(context, AppSettings(lastBackupAtMillis = 0L), txCount = 5, nowMillis = now))
   }
+
+  @Test
+  fun `eveningReminderScheduler schedules alarm and postReminderNotification respects daily dedup`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.service.EveningReminderScheduler.syncSchedule(context, enabled = true, timeStr = "21:00")
+    val am = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+    val shadowAm = org.robolectric.Shadows.shadowOf(am)
+    assertTrue(shadowAm.scheduledAlarms.isNotEmpty())
+
+    com.example.service.EveningReminderScheduler.syncSchedule(context, enabled = false, timeStr = "21:00")
+    assertTrue(shadowAm.scheduledAlarms.isEmpty())
+
+    val dedupPrefs = context.getSharedPreferences("sff_evening_reminder_log", Context.MODE_PRIVATE)
+    dedupPrefs.edit().clear().commit()
+    val app = context as android.app.Application
+    org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    val postedFirst = com.example.service.ReminderHelper.postReminderNotification(context, isHindi = true, respectDailyDedup = true)
+    assertTrue(postedFirst)
+    val postedSecond = com.example.service.ReminderHelper.postReminderNotification(context, isHindi = true, respectDailyDedup = true)
+    assertFalse(postedSecond)
+  }
 }

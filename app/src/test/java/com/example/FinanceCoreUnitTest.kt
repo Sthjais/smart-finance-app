@@ -859,4 +859,12 @@ class FinanceCoreUnitTest {
         assertTrue(modes.any { it.mode == "UPI" && it.amountPaise == Money.toPaise(10_000.0) })
         assertTrue(modes.any { it.mode == "Cash" && it.amountPaise == Money.toPaise(10_000.0) })
     }
+
+    @Test
+    fun parseEveningReminderTimeHandlesValidAndInvalidInputs() {
+        assertEquals(20 to 0, com.example.service.ReminderHelper.parseTimeHourMinute("20:00"))
+        assertEquals(19 to 30, com.example.service.ReminderHelper.parseTimeHourMinute("19:30"))
+        assertEquals(23 to 59, com.example.service.ReminderHelper.parseTimeHourMinute("99:99"))
+        assertEquals(20 to 0, com.example.service.ReminderHelper.parseTimeHourMinute("bad-input"))
+    }
 }
