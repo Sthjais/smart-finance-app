@@ -588,5 +588,20 @@ class ExampleRobolectricTest {
     assertEquals(1, afterDelete.size)
     assertEquals("hdfc bank", afterDelete[0].name)
   }
+
+  @Test
+  fun `appBuildInfoHelper reads version build and formats verification summary`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val info = com.example.ui.screens.more.AppBuildInfoHelper.read(context)
+    assertEquals("1.2", info.versionName)
+    assertEquals(3, info.versionCode)
+    assertEquals(6, info.dbSchemaVersion)
+    assertTrue(info.packageName.isNotBlank())
+
+    val text = com.example.ui.screens.more.AppBuildInfoHelper.formatShareText(info)
+    assertTrue(text.contains("Super Finance v1.2 (Build 3)"))
+    assertTrue(text.contains("Room v6"))
+    assertTrue(text.contains("Key SHA-256:"))
+  }
 }
 
