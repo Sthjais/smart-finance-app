@@ -1599,8 +1599,8 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            if (lang == "hi") "संस्करण v${BuildConfig.VERSION_NAME} (बिल्ड ${BuildConfig.VERSION_CODE}) • नया क्या है व अपडेट जाँचें"
-                            else "Version v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • What's New & verify update",
+                            if (lang == "hi") "संस्करण ${BuildConfig.VERSION_NAME} (बिल्ड ${BuildConfig.VERSION_CODE})"
+                            else "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

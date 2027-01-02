@@ -959,8 +959,6 @@ private fun SmartFamilyFinanceShell(
                                 )
                                 MoreScreen.ABOUT_APP -> AboutAppScreen(
                                     language = lang,
-                                    dbSizeKb = viewModel.databaseSizeKb(),
-                                    transactionCount = state.transactions.size,
                                 )
                             }
                         }
